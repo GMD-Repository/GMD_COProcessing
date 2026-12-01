@@ -885,7 +885,7 @@ def export_matched_records_to_gpkg(
             if r is None:
                 r = {}
 
-            meta = gpkg_meta_by_uuid.get(p_uuid) or gpkg_meta.get(p_gc, {}) or (gpkg_meta_by_bgy_ean.get((p_bgy, p_ean)) if p_bgy and p_ean else {})
+            meta = gpkg_meta_by_uuid.get(p_uuid) or gpkg_meta.get(p_gc) or (gpkg_meta_by_bgy_ean.get((p_bgy, p_ean)) if p_bgy and p_ean else None) or {}
 
             m_uuid = p_uuid or str(meta.get("map_uuid") or r.get("map_uuid") or "").strip()
             # If map_uuid is empty or a duplicate: preserve 1st occurrence, change 2nd+ duplicates with unique QGIS UUID
