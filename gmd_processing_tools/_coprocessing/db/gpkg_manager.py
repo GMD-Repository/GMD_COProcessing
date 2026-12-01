@@ -858,6 +858,7 @@ def export_matched_records_to_gpkg(
 
         total_polygons = len(raw_polygons)
         seen_output_uuids: Set[str] = set()
+        seen_ea_geocodes: Set[str] = set()
         for idx, poly in enumerate(raw_polygons):
             if progress_callback and idx % 50 == 0:
                 pct = 30 + int((idx / max(total_polygons, 1)) * 65)
@@ -931,6 +932,11 @@ def export_matched_records_to_gpkg(
 
             bgy_gc = f"{p_code.zfill(3)}{m_code.zfill(2)}{b_code.zfill(3)}" if p_code else p_bgy
             ea_gc = f"{bgy_gc}{gpkg_ean}" if (bgy_gc and gpkg_ean) else p_gc
+
+            if ea_gc:
+                if ea_gc in seen_ea_geocodes:
+                    continue
+                seen_ea_geocodes.add(ea_gc)
 
             r_code = to_whole_number_str(attrs.get("region_code") or r.get("region_code") or "").replace(".0", "").strip()
             if not r_code:
