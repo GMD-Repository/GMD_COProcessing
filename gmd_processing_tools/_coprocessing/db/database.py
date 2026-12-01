@@ -1017,14 +1017,14 @@ def export_matched_to_excel(
     """
     Exports matched records to the official PSA Final EARF Excel workbook (.xlsx)
     matching the exact 15-column template structure:
-      - Sheet 1: '2026 Final EARF' (15-column PSA official hierarchical format, or 11-column for PCD)
+      - Sheet 1: '2026 Final EARF' (15-column PSA official hierarchical format, or 12-column for PCD)
         - Row 1: '2026 Final Enumeration Area Reference File'
         - Row 2: 'As of Oct 2026'
-        - Row 3: Group Headers ('2024 EARF' [B3:I3] | '2026 Preliminary EA' [J3:P3] or [J3:K3] for PCD)
+        - Row 3: Group Headers ('2024 EARF' [B3:I3] | '2026 Preliminary EA' [J3:P3] or [I3:L3] for PCD)
         - Row 4: Column Headers (Prov, Mun, Brgy, EA, Number of EAs, Province/City/Barangay/EA name,
                  Number of Households, Number of Buildings, Prelim EA Code, Final EA Code,
                  Household Count, Building Count, EA Type, Source Year, Remarks)
-                 (For PCD: columns J, L, M, N, O are removed and remarks values are cleared)
+                 (For PCD: includes 2026 Preliminary EA Household Count & Building Count; columns H, I, J, N, O are removed and remarks values are cleared)
         - Row 5: Numbered tags (2) to (14)
         - Row 6+: Hierarchical rows (Province summary, Municipality summary, Barangay summary,
                  and pure EA rows with recoded_ean in Final EA Code, peach highlight for MERGED EAs)
@@ -1172,13 +1172,13 @@ def export_matched_to_excel(
             cell.fill = fill_green_grp
             cell.border = thin_border
 
-        # PCD: 2026 Preliminary EA covers Final EA Code to Remarks (Cols I to J, cols 9 to 10)
-        ws1.merge_cells("I3:J3")
+        # PCD: 2026 Preliminary EA covers Final EA Code, Household Count, Building Count, Remarks (Cols I to L, cols 9 to 12)
+        ws1.merge_cells("I3:L3")
         ws1["I3"] = "2026 Preliminary EA"
         ws1["I3"].font = font_group_header
         ws1["I3"].alignment = center_align
 
-        for c in range(9, 11):
+        for c in range(9, 13):
             cell = ws1.cell(row=3, column=c)
             cell.fill = fill_blue_grp
             cell.border = thin_border
@@ -1205,16 +1205,18 @@ def export_matched_to_excel(
             cell.fill = fill_blue_grp
             cell.border = thin_border
 
-    # Row 4: Column Headers (16 Columns for Final EARF, 10 Columns for PCD)
+    # Row 4: Column Headers (16 Columns for Final EARF, 12 Columns for PCD)
     if is_pcd:
-        # Removed columns H (HH Count), I (Bldg Count), J (Prelim EA), L (HH Count), M (Bldg Count), N (EA Type), O (Source Year)
-        # Added Old Geocode at left side of Prov column
+        # Removed columns H (2024 HH Count), I (2024 Bldg Count), J (Prelim EA), N (EA Type), O (Source Year)
+        # Added Old Geocode at left side of Prov column; kept 2026 Preliminary EA Household Count & Building Count
         col_names = [
             "Geocode",
             "Old Geocode",
             "Prov", "Mun", "Brgy", "EA", "Number of\nEAs",
             "Province, City, Municipality,\nBarangay, and EA",
-            "Final Enumeration\nArea Code", "Remarks"
+            "Final Enumeration\nArea Code",
+            "Household\nCount", "Building\nCount",
+            "Remarks"
         ]
     else:
         col_names = [
@@ -1246,7 +1248,7 @@ def export_matched_to_excel(
             "",
             "(2)", "(3)", "(4)", "(5)", "(6)",
             "(7)",
-            "(8)", ""
+            "(8)", "(9)", "(10)", ""
         ]
     else:
         col_nums = [
@@ -1373,7 +1375,7 @@ def export_matched_to_excel(
         prov_row_vals = [
             prov_gc, prov_gc, resolved_prov_code, "00", "000", "000000", tot_eas,
             resolved_prov_name,
-            "", ""
+            "", "", "", ""
         ]
     else:
         prov_row_vals = [
@@ -1422,7 +1424,7 @@ def export_matched_to_excel(
             mun_row_vals = [
                 mun_gc, mun_gc, p_c, m_c, "000", "000000", "",
                 m_name_disp,
-                "", ""
+                "", "", "", ""
             ]
         else:
             mun_row_vals = [
@@ -1462,7 +1464,7 @@ def export_matched_to_excel(
                 brgy_row_vals = [
                     brgy_gc, brgy_gc, p_c, m_c, b_code, "000000", "",
                     b_name,
-                    "", ""
+                    "", "", "", ""
                 ]
             else:
                 brgy_row_vals = [
@@ -1537,12 +1539,15 @@ def export_matched_to_excel(
                         continue
                     effective_name_ean = final_ea or prelim_ea or ean_raw
                     old_ea_gc = f"{p_c.zfill(3)}{m_c.zfill(2)}{b_code.zfill(3)}{ean_raw.zfill(6)}"
-                    # PCD: Columns H (HH Count), I (Bldg Count), J (Prelim EA), L (HH Count), M (Bldg Count), N (EA Type), O (Source Year) removed.
+                    # PCD: Kept Household Count and Building Count from 2026 Preliminary EA (Cols J & K).
+                    # Columns H (2024 HH Count), I (2024 Bldg Count), J (Prelim EA), N (EA Type), O (Source Year) removed.
                     # Column Remarks has values cleared. Added Old Geocode at left side of Prov column.
                     ea_row_vals = [
                         ea_gc, old_ea_gc, p_c, m_c, b_code, ean_raw, 1,
                         f"EA {effective_name_ean}",
                         final_ea,
+                        int(e_hh_val) if str(e_hh_val).isdigit() else e_hh_val,
+                        int(e_bldg_val) if str(e_bldg_val).isdigit() else e_bldg_val,
                         ""
                     ]
                 elif is_absorbed:
@@ -1584,12 +1589,12 @@ def export_matched_to_excel(
                             cell.font = font_data
                             cell.alignment = center_align
                             cell.number_format = "@"
-                        elif c_idx == 7:  # Number of EAs
+                        elif c_idx in (7, 10, 11):  # Number of EAs, Household Count, Building Count
                             cell.font = font_data
                             cell.alignment = right_align
                             if isinstance(val, int):
                                 cell.number_format = "#,##0"
-                        else:  # c_idx 8 (Name) and c_idx 10 (Remarks)
+                        else:  # c_idx 8 (Name) and c_idx 12 (Remarks)
                             cell.font = font_data
                             cell.alignment = left_align
                     else:
@@ -1618,7 +1623,8 @@ def export_matched_to_excel(
     if is_pcd:
         col_w_map = {
             "A": 18, "B": 18, "C": 8, "D": 8, "E": 8,
-            "F": 10, "G": 14, "H": 36, "I": 16, "J": 30
+            "F": 10, "G": 14, "H": 36, "I": 16, "J": 14,
+            "K": 14, "L": 30
         }
     else:
         col_w_map = {
@@ -6386,6 +6392,9 @@ class POPCENDatabase:
                 base_hh = hhcount
                 base_bldg = bldgcount
 
+            eff_hh = hhcount if hhcount != "" else (to_whole_number_str(matched_db.get("household_count") or matched_db.get("earf_household_count") or "").replace(".0", "").strip() if matched_db else "")
+            eff_bldg = bldgcount if bldgcount != "" else (to_whole_number_str(matched_db.get("building_count") or matched_db.get("earf_building_count") or "").replace(".0", "").strip() if matched_db else "")
+
             rec = {
                 "map_uuid": m_uuid,
                 "geocode": ea_gc or f"{bgy_gc}{final_ean}",
@@ -6410,10 +6419,10 @@ class POPCENDatabase:
                 "no_of_households": base_hh,
                 "number_of_buildings": base_bldg,
                 "popcen_households": base_hh,
-                "household_count": hhcount,
-                "building_count": bldgcount,
-                "earf_household_count": hhcount,
-                "earf_building_count": bldgcount,
+                "household_count": eff_hh,
+                "building_count": eff_bldg,
+                "earf_household_count": eff_hh,
+                "earf_building_count": eff_bldg,
                 "ea_type": ea_type,
                 "ea_lifecycle": ea_type,
                 "source_year": sy,
