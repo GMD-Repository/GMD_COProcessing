@@ -506,6 +506,7 @@ def export_matched_records_to_gpkg(
     popcen_db_path: Optional[str] = None,
     gpkg_db_path: Optional[str] = None,
     progress_callback=None,
+    city_mun: Optional[str] = None,
 ) -> Tuple[int, int]:
     """
     Exports reconciled matched records to a GeoPackage vector layer matching
@@ -857,6 +858,7 @@ def export_matched_records_to_gpkg(
                         records_by_bgy_ean[bk].append(r)
 
         total_polygons = len(raw_polygons)
+        target_pppmm = str(city_mun).strip()[:5] if (city_mun and len(str(city_mun).strip()) >= 5 and str(city_mun).strip()[:5].isdigit()) else ""
         seen_output_uuids: Set[str] = set()
         seen_ea_geocodes: Set[str] = set()
         for idx, poly in enumerate(raw_polygons):
@@ -931,6 +933,8 @@ def export_matched_records_to_gpkg(
                     b_code = gc_clean[7:10]
 
             bgy_gc = f"{p_code.zfill(3)}{m_code.zfill(2)}{b_code.zfill(3)}" if p_code else p_bgy
+            if target_pppmm and bgy_gc and bgy_gc[:5] != target_pppmm:
+                continue
             ea_gc = f"{bgy_gc}{gpkg_ean}" if (bgy_gc and gpkg_ean) else p_gc
 
             if ea_gc:

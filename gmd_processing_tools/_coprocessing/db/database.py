@@ -6662,6 +6662,7 @@ class POPCENDatabase:
             popcen_db_path=self.db_path,
             gpkg_db_path=self.gpkg_db_path,
             progress_callback=progress_callback,
+            city_mun=city_mun,
         )
 
     # ----------------------------------------------------------------------
