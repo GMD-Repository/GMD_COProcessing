@@ -2359,6 +2359,18 @@ FAR_VERTEX_M = 0.05  # an added vertex this far (5 cm) from the old outline is f
 NEW_VERTEX_M = 1e-4  # more than 0.1 mm from every old vertex = added (CRS round trips move a few microns)
 
 
+def added_vertices_of(scan, idxs):
+    """added_vertices() of the features idxs, each from the latest snap that changed it."""
+    out, left = [], set(idxs)
+    for entry in reversed(scan.history):
+        mine = {i: g for i, g in entry["geoms"].items() if i in left}
+        if mine:
+            out += added_vertices(scan, {"geoms": mine})
+            left -= set(mine)
+    out.sort(key=lambda v: -v["offset"])
+    return out
+
+
 def added_vertices(scan, entry=None):
     """The vertices the last snap (or `entry` of scan.history) put into the features: every vertex of a
     changed feature that was not among its vertices before. Returns a list of dicts sorted by offset
@@ -2799,7 +2811,7 @@ HELP_HTML = f"""
       ("Review Added Vertices", "Marks every vertex the last snap added, so you can check it before saving: "
                                 "<b>green dot</b> = put on the old edge (shape unchanged), <b>orange dot</b> = "
                                 "the outline moved there, <b>red circle</b> = more than 5 cm off the old outline "
-                                "(check it). Shown by itself after each snap; press it to zoom from one vertex to "
+                                "(check it). Shown by itself after each snap, and when you zoom to a <i>Snapped</i> row; press it to zoom from one vertex to "
                                 "the next, largest move first. The Log lists the ones that moved. If one looks "
                                 "wrong, use <b>Undo Last Snap</b>."),
       ("Clear", "Clears the list and the log."),
@@ -4353,10 +4365,13 @@ def make_dialog_class():
 
             d, ea = self.scan_result.discrepancies, self.scan_result.ea
             df_rows = [self.df_row(r) for r in rows]
-            todo = {}
+            todo, done_idx = {}, set()
             for r in df_rows:
                 colour = HIGHLIGHT_COLOURS.get(d.at[r, "_kind"], HIGHLIGHT_COLOURS["none"])
                 band(d.geometry[r], colour, Qt.DashLine, 3)
+                if d.at[r, "Status"] == STATUS_DONE:  # snapped: show what the snap added, not the old circles
+                    done_idx.add(int(d.at[r, "_ea_idx"]))
+                    continue
                 # circles on the Fix feature's vertices that are out of place (not at a random inside point)
                 band(unsnapped_vertices(self.scan_result, r), colour, Qt.SolidLine, 2, QgsWkbTypes.PointGeometry, 0)
                 if d.at[r, "Status"] != STATUS_DONE and bool(d.at[r, "_snappable"]) and d.at[r, "_kind"] not in ("vertex", "delete"):
@@ -4368,6 +4383,12 @@ def make_dialog_class():
                 if new is not None:
                     band(new, HIGHLIGHT_COLOURS["after"], Qt.DotLine, 3, alpha=35)
                     previews += 1
+            added = added_vertices_of(self.scan_result, done_idx) if done_idx else []
+            self.draw_added_vertices(added, clear=False)
+            if done_idx:
+                far = sum(v["offset"] > FAR_VERTEX_M for v in added)
+                self.log(f"Map: {len(added):,} vertex(es) added by the snap (green on the old edge, orange moved, "
+                         f"red circle > {FAR_VERTEX_M * 100:.0f} cm off: {far:,}).")
 
             state = {"ticks": 0}
 
@@ -4502,9 +4523,10 @@ def make_dialog_class():
             canvas.refresh()
             self.log(f"Vertex {k + 1}/{len(rv['verts'])}: {v['code']}, {v['offset']:.3f} m off the old outline")
 
-        def draw_added_vertices(self, verts):
+        def draw_added_vertices(self, verts, clear=True):
             """Persistent markers (until the next zoom / scan / snap / Clear) on the added vertices."""
-            self.clear_highlight()
+            if clear:
+                self.clear_highlight()
             if not verts:
                 return
             from qgis.gui import QgsRubberBand
@@ -4516,9 +4538,9 @@ def make_dialog_class():
             for v in verts:
                 groups["far" if v["offset"] > FAR_VERTEX_M else "moved" if v["offset"] > ON_EDGE_M
                        else "edge"].append(v["point"])
-            styles = {"edge": ("#00c853", QgsRubberBand.ICON_FULL_CIRCLE, 7),
-                      "moved": ("#ff6d00", QgsRubberBand.ICON_FULL_CIRCLE, 9),
-                      "far": ("#d50000", QgsRubberBand.ICON_CIRCLE, 18)}
+            styles = {"edge": ("#00c853", QgsRubberBand.ICON_FULL_CIRCLE, 12),
+                      "moved": ("#ff6d00", QgsRubberBand.ICON_FULL_CIRCLE, 14),
+                      "far": ("#d50000", QgsRubberBand.ICON_CIRCLE, 24)}
             for name, pts in groups.items():
                 if not pts:
                     continue
@@ -4531,7 +4553,9 @@ def make_dialog_class():
                 b.setColor(QColor(colour))
                 b.setIcon(icon)
                 b.setIconSize(size)
-                b.setWidth(2)
+                b.setWidth(3)
+                b.setSecondaryStrokeColor(QColor("white"))  # stands out on the blue vertex squares
+                b.setZValue(1000)  # above the other highlight bands
                 self.bands.append(b)
 
         def snap_into_multipart_copies(self):

@@ -63,7 +63,7 @@ narrow it; the magnifier button next to them zooms to the selected rows.
 | **Snap Selected** | Changes the features named in **Fix** for the selected rows. |
 | **Match Vertices** | Pairs the vertices along every shared edge of the checked layer: a vertex within 1 cm of a neighbour's edge is moved onto it and added to the neighbour, so both hold the same point. In EA vs BGY, a vertex on its barangay line is never moved. Undo Last Snap takes it back. |
 | **Undo Last Snap** | Takes back the last snap or Match Vertices (see Safety checks and saving). |
-| **Review Added Vertices** | Marks every vertex the last snap added: green dot = put on the old edge (shape unchanged), orange dot = the outline moved there, red circle = more than 5 cm off the old outline (check it). Shown by itself after each snap; each press zooms to the next vertex, largest move first, and the Log lists the moved ones. If one looks wrong, press **Undo Last Snap**. |
+| **Review Added Vertices** | Marks every vertex the last snap added: green dot = put on the old edge (shape unchanged), orange dot = the outline moved there, red circle = more than 5 cm off the old outline (check it). Shown by itself after each snap and when you zoom to a **Snapped** row; each press zooms to the next vertex, largest move first, and the Log lists the moved ones. If one looks wrong, press **Undo Last Snap**. |
 | **Clear** (left column) | Clears the list and the log. |
 
 ### Ticking layers
