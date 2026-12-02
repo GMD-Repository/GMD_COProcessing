@@ -506,6 +506,7 @@ def export_matched_records_to_gpkg(
     popcen_db_path: Optional[str] = None,
     gpkg_db_path: Optional[str] = None,
     progress_callback=None,
+    city_mun: Optional[str] = None,
 ) -> Tuple[int, int]:
     """
     Exports reconciled matched records to a GeoPackage vector layer matching
@@ -520,6 +521,7 @@ def export_matched_records_to_gpkg(
     if not records:
         return 0, 0
 
+    target_pppmm = str(city_mun).strip()[:5] if (city_mun and len(str(city_mun).strip()) >= 5 and str(city_mun).strip()[:5].isdigit()) else ""
     target_crs = QgsCoordinateReferenceSystem(crs_auth_id)
 
     # 1. Geographic lookup preparation from popcen_database.db
@@ -680,6 +682,8 @@ def export_matched_records_to_gpkg(
 
                     attrs = {f: feat[f] for f in field_names}
                     gc = build_geocode(attrs, GPKG_EARF_FIELDS)
+                    if target_pppmm and gc and len(gc) >= 5 and gc[:5] != target_pppmm:
+                        continue
 
                     m_uuid = ""
                     for u_k in ("map_uuid", "uuid"):
@@ -858,6 +862,7 @@ def export_matched_records_to_gpkg(
 
         total_polygons = len(raw_polygons)
         seen_output_uuids: Set[str] = set()
+        seen_ea_geocodes: Set[str] = set()
         for idx, poly in enumerate(raw_polygons):
             if progress_callback and idx % 50 == 0:
                 pct = 30 + int((idx / max(total_polygons, 1)) * 65)
@@ -884,7 +889,7 @@ def export_matched_records_to_gpkg(
             if r is None:
                 r = {}
 
-            meta = gpkg_meta_by_uuid.get(p_uuid) or gpkg_meta.get(p_gc, {}) or (gpkg_meta_by_bgy_ean.get((p_bgy, p_ean)) if p_bgy and p_ean else {})
+            meta = gpkg_meta_by_uuid.get(p_uuid) or gpkg_meta.get(p_gc) or (gpkg_meta_by_bgy_ean.get((p_bgy, p_ean)) if p_bgy and p_ean else None) or {}
 
             m_uuid = p_uuid or str(meta.get("map_uuid") or r.get("map_uuid") or "").strip()
             # If map_uuid is empty or a duplicate: preserve 1st occurrence, change 2nd+ duplicates with unique QGIS UUID
@@ -930,7 +935,14 @@ def export_matched_records_to_gpkg(
                     b_code = gc_clean[7:10]
 
             bgy_gc = f"{p_code.zfill(3)}{m_code.zfill(2)}{b_code.zfill(3)}" if p_code else p_bgy
+            if target_pppmm and bgy_gc and bgy_gc[:5] != target_pppmm:
+                continue
             ea_gc = f"{bgy_gc}{gpkg_ean}" if (bgy_gc and gpkg_ean) else p_gc
+
+            if ea_gc:
+                if ea_gc in seen_ea_geocodes:
+                    continue
+                seen_ea_geocodes.add(ea_gc)
 
             r_code = to_whole_number_str(attrs.get("region_code") or r.get("region_code") or "").replace(".0", "").strip()
             if not r_code:

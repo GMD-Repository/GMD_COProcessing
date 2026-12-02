@@ -6313,6 +6313,7 @@ class POPCENDatabase:
                 db_by_bgy_prelim_ean[(bgy, pean)] = r
 
         output_records = []
+        seen_ea_gcs = set()
         for d in raw_rows:
             m_uuid = str(d.get("map_uuid") or "").strip()
             ea_gc = str(d.get("ea_geocode") or "").strip()
@@ -6434,6 +6435,11 @@ class POPCENDatabase:
                 "has_geometry": 1,
                 "from_exported_gpkg": True,
             }
+            eff_ea_gc = str(rec.get("ea_geocode") or "").strip()
+            if eff_ea_gc:
+                if eff_ea_gc in seen_ea_gcs:
+                    continue
+                seen_ea_gcs.add(eff_ea_gc)
             output_records.append(rec)
 
         output_records.sort(key=lambda r: str(r.get("ea_geocode") or r.get("geocode") or "").strip())
@@ -6656,6 +6662,7 @@ class POPCENDatabase:
             popcen_db_path=self.db_path,
             gpkg_db_path=self.gpkg_db_path,
             progress_callback=progress_callback,
+            city_mun=city_mun,
         )
 
     # ----------------------------------------------------------------------
