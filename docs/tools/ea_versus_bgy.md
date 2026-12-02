@@ -120,7 +120,10 @@ flowchart LR
      copy, and they are already saved there, so earlier snaps on that layer can no longer be undone.
    - **No matching:** features whose key is not in the reference; the whole feature is listed.
 3. **Self check (no reference).**
-   - **Overlap:** the shared area of two features, cut from the larger one.
+   - **Overlap:** the shared area of two features, cut from the larger one. A **duplicate** (the same
+     geocode twice, where the overlap covers at least 98% of the smaller copy) can't be cut, because nothing
+     would be left. Snapping deletes the smaller copy instead. The Note gives both feature ids, and
+     **Switch Fix** deletes the other copy.
    - **Gap:** land enclosed by the features but in none, added to the feature with the longest border along
      it.
 4. **Filter.** Pieces smaller than 0.1 m² (slivers) are dropped, and the rest are sorted by area.

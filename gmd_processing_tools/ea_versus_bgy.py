@@ -116,7 +116,8 @@ the feature that must be fixed.
   Outside ...      the part of a feature outside its reference (cut off by a snap)
   Short of ...     reference land the feature does not reach (added by a snap; all bordering features listed)
   No matching ...  the feature's geocode is not in the reference layer (the whole feature; fix by hand)
-  Overlap          self check: land in two features (cut from the larger one; Switch Fix: the other)
+  Overlap          self check: land in two features (cut from the larger one; Switch Fix: the other;
+                   a duplicate, the same geocode twice, is fixed by deleting the smaller copy)
   Gap              self check: land enclosed by the features but in none (added to the feature with the
                    longest border along it; Switch Fix: the next bordering feature)
 
@@ -191,6 +192,7 @@ warnings.filterwarnings("ignore")
 # ================= CONFIG =================
 MIN_AREA_SQM = 0.1  # fixed: differences smaller than this are slivers and ignored (0.1 sqm)
 TOUCH_TOL_M = 1.0   # a gap within this distance of an EA counts as bordering that EA
+DUP_SHARE = 0.98  # same geocode overlapping over this share of the smaller copy = a duplicate (delete it)
 MIN_OWNER_SHARE = 0.3  # a gap is added to one EA only if that EA has at least this share of its EA border
 GRID_M = 1e-4      # fallback precision grid (0.1 mm) when an exact snap gives an invalid geometry
 SNAP_TOL_M = 2e-4  # cut / added pieces are snapped onto the EA within this distance (0.2 mm) before the overlay
@@ -794,6 +796,8 @@ def find_self_discrepancies(ea, min_area, mode="ea_ea"):
     """One layer checked against itself: overlaps between its features and gaps enclosed by them.
 
     Overlap: the shared area of two features; a snap cuts it from the larger one (Switch Fix: the other).
+    A duplicate (same geocode, the overlap covering at least DUP_SHARE of the smaller copy) is fixed by
+    deleting the smaller copy instead (kind "delete").
     Gap: a hole in the union of the features; a snap adds it to the feature with the longest border along it.
     """
     unit = MODES[mode]["unit"]
@@ -815,11 +819,21 @@ def find_self_discrepancies(ea, min_area, mode="ea_ea"):
         if len(pieces):
             a, b = pieces["a"].astype(int).values, pieces["b"].astype(int).values
             area = ea["ea_area"].values
-            fix = [x if area[x] >= area[y] else y for x, y in zip(a, b)]  # cut from the larger feature
-            keep = [y if f == x else x for x, y, f in zip(a, b, fix)]
-            src = ea.loc[fix].reset_index(drop=True)
             codes = ea["EA Geocode"].astype(str).values
             names = ea["EA"].where(ea["EA"].notna(), "").astype(str).values
+            # Duplicate: the same geocode twice, the overlap covering (nearly) all of the smaller copy. Cutting
+            # it would leave nothing, so the fix deletes the smaller copy (the later one on a tie) instead.
+            dup = np.array([codes[x] == codes[y] and pa >= DUP_SHARE * min(area[x], area[y])
+                            for x, y, pa in zip(a, b, pieces["piece_area"].values)], dtype=bool)
+            fix = [(x if area[x] < area[y] else y) if d_ else (x if area[x] >= area[y] else y)
+                   for x, y, d_ in zip(a, b, dup)]  # overlap: cut from the larger feature
+            keep = [y if f == x else x for x, y, f in zip(a, b, fix)]
+            src = ea.loc[fix].reset_index(drop=True)
+            fids = ea["src_fid"].values if "src_fid" in ea.columns else np.full(len(ea), -1)
+            notes = [f"Duplicate: {unit} {codes[x]} is in the layer twice (feature ids {fids[f]} and {fids[k]}): "
+                     f"delete the copy {fids[f]}" if d_ else
+                     f"{unit[0].upper() + unit[1:]}s {codes[x]} and {codes[y]} overlap: cut from {codes[f]} "
+                     f"(keep in {codes[k]})" for x, y, f, k, d_ in zip(a, b, fix, keep, dup)]
             found.append(gpd.GeoDataFrame({
                 "Issue": SELF_ISSUES[0],
                 "EA Geocode": [f"{codes[x]}, {codes[y]}" for x, y in zip(a, b)],
@@ -828,11 +842,10 @@ def find_self_discrepancies(ea, min_area, mode="ea_ea"):
                 "Area (sqm)": pieces["piece_area"].values,
                 "Fix EA": codes[fix],
                 "Status": STATUS_PENDING,
-                "Note": [f"{unit[0].upper() + unit[1:]}s {codes[x]} and {codes[y]} overlap: cut from {codes[f]} "
-                         f"(keep in {codes[k]})" for x, y, f, k in zip(a, b, fix, keep)],
+                "Note": notes,
                 "_ea_idx": fix,
                 "_snappable": True,
-                "_kind": "cut",
+                "_kind": np.where(dup, "delete", "cut"),
                 "_candidates": [[f, k] for f, k in zip(fix, keep)],
             }, geometry=pieces.geometry.values, crs=DATA_CRS))
 
@@ -1379,7 +1392,11 @@ def switch_fix(scan, row):
     d.at[row, "_snappable"] = True
     d.at[row, "Fix EA"] = code
     d.at[row, "Status"] = STATUS_PENDING
-    if d.at[row, "_kind"] == "cut" and len(cands) == 2:
+    if d.at[row, "_kind"] == "delete" and len(cands) == 2:
+        fids = scan.ea["src_fid"]
+        d.at[row, "Note"] = (f"Duplicate: delete the copy {fids[nxt]} (keep {fids[cands[1 - cands.index(nxt)]]}). "
+                             "Chosen with Switch Fix")
+    elif d.at[row, "_kind"] == "cut" and len(cands) == 2:
         other = scan.ea.at[cands[1 - cands.index(nxt)], "EA Geocode"]
         d.at[row, "Note"] = f"Overlap: cut from {code} (keep in {other}). Chosen with Switch Fix"
     else:
@@ -2071,6 +2088,7 @@ def snap_rows(scan, rows):
             todo.setdefault(int(d.at[r, "_ea_idx"]), []).append(r)
 
     edits = {}  # layer id -> the edits to make in that layer
+    deletes = {}  # layer id -> [(feature, its rows, fid)]: duplicate copies to delete
     vertex_todo = {}  # layer id -> [(feature, its Unmatched vertices rows)]
     undo_layers, undo_geoms = [], {}  # for undo_last_snap: (layer id, edit command), feature -> old geometry
     for idx, ea_rows in todo.items():
@@ -2093,6 +2111,9 @@ def snap_rows(scan, rows):
             fail("it was edited after the scan. Scan again")
             continue
 
+        if any(d.at[r, "_kind"] == "delete" for r in ea_rows):  # a duplicate copy: deleted whole
+            deletes.setdefault(layer_id, []).append((idx, ea_rows, fid))
+            continue
         vtx_rows = [r for r in ea_rows if d.at[r, "_kind"] == "vertex"]
         if vtx_rows:  # Unmatched vertices: matched in the layer's edit command below (share_vertices)
             vertex_todo.setdefault(layer_id, []).append((idx, vtx_rows))
@@ -2133,17 +2154,31 @@ def snap_rows(scan, rows):
 
     what = "overlaps / gaps" if scan.self_check else f"{MODES[scan.mode]['ref_unit']} boundaries"
     try:
-        for layer_id in dict.fromkeys([*edits, *vertex_todo]):
+        for layer_id in dict.fromkeys([*edits, *deletes, *vertex_todo]):
             layer_edits, vtx = edits.get(layer_id, []), vertex_todo.get(layer_id, [])
+            layer_dels = deletes.get(layer_id, [])
             ea_layer = QgsProject.instance().mapLayer(layer_id)
             if not ea_layer.isEditable() and not ea_layer.startEditing():
-                for _, ea_rows, *_ in [*layer_edits, *vtx]:
+                for _, ea_rows, *_ in [*layer_edits, *layer_dels, *vtx]:
                     outcome.update({r: (STATUS_FAILED, f"'{ea_layer.name()}' cannot be edited") for r in ea_rows})
                 continue
-            command = f"Snap {len(layer_edits)} {unit}(s) to {what}" if layer_edits else                 f"Match the vertices of {len(vtx)} {unit}(s)"
+            command = (f"Snap {len(layer_edits)} {unit}(s) to {what}" if layer_edits else
+                       f"Delete {len(layer_dels)} duplicate {unit}(s)" if layer_dels else
+                       f"Match the vertices of {len(vtx)} {unit}(s)")
             ea_layer.beginEditCommand(command)
             changed = False
             try:
+                for idx, ea_rows, fid in layer_dels:
+                    code = ea.at[idx, "EA Geocode"]
+                    if ea_layer.deleteFeature(fid):
+                        undo_geoms[idx] = ea.at[idx, "geometry"]
+                        ea.at[idx, "geometry"] = shapely.Polygon()  # gone: no longer a neighbour of anything
+                        outcome.update({r: (STATUS_DONE, f"Duplicate copy of {unit} {code} (feature id {fid}) "
+                                            "deleted") for r in ea_rows})
+                        changed = True
+                    else:
+                        outcome.update({r: (STATUS_FAILED, f"{Unit} {code} not changed: the layer refused to "
+                                            "delete the duplicate copy") for r in ea_rows})
                 for idx, ea_rows, fid, geom, new, old_area, new_area in layer_edits:
                     code = ea.at[idx, "EA Geocode"]
                     old_geom = ea.at[idx, "geometry"]
@@ -2158,6 +2193,7 @@ def snap_rows(scan, rows):
                         outcome.update({r: (STATUS_FAILED, f"{Unit} {code} not changed: the layer refused the edit")
                                         for r in ea_rows})
                 snapped = [idx for idx, *_ in layer_edits if idx in undo_geoms] + [idx for idx, _ in vtx]
+                snapped = [idx for idx in snapped if not ea.geometry[idx].is_empty]
                 if snapped and share_vertices(scan, ea_layer, snapped, undo_geoms):
                     changed = True
                 if vtx:  # each Unmatched vertices row: done only if nothing is left to match on its feature
@@ -2533,7 +2569,7 @@ GRP_STYLE = ("QGroupBox { font-weight:600; margin-top:6px; } "
 LEFT_WIDTH = 315
 # Map highlight on double-click / Zoom to Selected: dotted outline + circle on the discrepancy (by what a
 # snap does) and a dotted green outline of the Fix feature as it will be after Snap Selected.
-HIGHLIGHT_COLOURS = {"cut": "#ff6d00", "add": "#d50000", "none": "#616161", "after": "#00c853", "vertex": "#00acc1"}
+HIGHLIGHT_COLOURS = {"cut": "#ff6d00", "delete": "#ff6d00", "add": "#d50000", "none": "#616161", "after": "#00c853", "vertex": "#00acc1"}
 BLINKS = 6           # on/off steps of 300 ms, then the outlines stay drawn
 MAX_PREVIEWS = 50    # most "after snap" outlines drawn at once
 MIN_ZOOM_M = 55.0  # 55 m: zooming to a tiny piece (e.g. 1 sqm) still shows its surroundings
@@ -2734,7 +2770,9 @@ HELP_HTML = f"""
                             "changed) and snaps into that."),
       ("No matching &hellip;", "The feature's geocode is not in the reference layer. Fix it by hand."),
       ("Overlap", "<i>Self check.</i> Two features cover the same land. Snapping cuts it from the larger one; "
-                  "use <b>Switch Fix</b> to cut it from the other one instead."),
+                  "use <b>Switch Fix</b> to cut it from the other one instead. A <b>duplicate</b> (the same "
+                  "geocode twice, one copy covering the other) is fixed by deleting the smaller copy; the Note "
+                  "gives both feature ids, and Switch Fix picks the other copy."),
       ("Gap", "<i>Self check.</i> Land enclosed by the features but in none of them. Snapping adds it to the "
               "feature with the longest border along it; <b>Switch Fix</b> picks the next bordering feature."),
   ])}
@@ -4321,7 +4359,7 @@ def make_dialog_class():
                 band(d.geometry[r], colour, Qt.DashLine, 3)
                 # circles on the Fix feature's vertices that are out of place (not at a random inside point)
                 band(unsnapped_vertices(self.scan_result, r), colour, Qt.SolidLine, 2, QgsWkbTypes.PointGeometry, 0)
-                if d.at[r, "Status"] != STATUS_DONE and bool(d.at[r, "_snappable"]) and d.at[r, "_kind"] != "vertex":
+                if d.at[r, "Status"] != STATUS_DONE and bool(d.at[r, "_snappable"]) and d.at[r, "_kind"] not in ("vertex", "delete"):
                     todo.setdefault(int(d.at[r, "_ea_idx"]), []).append(r)
             previews = 0
             for idx, rs in list(todo.items())[:MAX_PREVIEWS]:
