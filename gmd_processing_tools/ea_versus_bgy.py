@@ -1,7 +1,7 @@
 # =====================================================================================
 # EA vs Barangay Check (GMD CO Processing > EA Tools)
 # Timestamp : 2026-12-02 12:00 (Asia/Manila, UTC+08:00)
-# Version   : 1.8.0
+# Version   : 1.9.0
 #
 # Changelog (oldest to newest)
 #   1.0.0  Baseline as supplied: EA vs BGY / BGY vs BGY / EA vs EA checks, snapping of selected
@@ -100,6 +100,13 @@
 #   1.8.0  2026-12-02  Review Added Vertices: after each snap, the vertices it added are marked (green on the old
 #            edge, orange where the outline moved, red circle when > 5 cm off; new added_vertices()). The button
 #            steps through them, largest move first, so each can be checked before saving.
+#   1.9.0  2026-12-02  Duplicates are deleted, and the added-vertex markers show when zooming to a fixed row.
+#          - Overlap between two features with the same geocode covering >= 98% (DUP_SHARE) of the smaller one
+#            is a duplicate: Snap Selected deletes the smaller copy (kind "delete") instead of cutting it to
+#            nothing. The Note names both feature ids; Switch Fix picks the other copy. Undo Last Snap restores it.
+#          - Zooming to a Snapped row draws the vertices its snap added (new added_vertices_of()) instead of
+#            the old circles, which hid them behind the blue Unmatched vertices highlight. Markers are bigger,
+#            white-outlined and drawn on top.
 # =====================================================================================
 r"""
 EA vs Barangay boundary check (QGIS), with three check modes chosen in the window:
