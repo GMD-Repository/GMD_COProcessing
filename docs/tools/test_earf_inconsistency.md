@@ -24,6 +24,12 @@ also fixes the records. It writes two workbooks in the *EA List of Inconsistenci
    then pick the **Sheet** (for example `EA2026`). These three inputs are required.
 3. Optional: choose **4. Building points (household recount)**, a point layer with `est_hhcount`
    (for example `bldg_point`). With *(none)*, the household checks are flagged only.
+   - Optional, before Run Check: press **Recount Households** to set `hh_count` of **every** EA to the sum
+     of `est_hhcount` of its building points, rounded up (not only the flagged ones). It needs the GeoPackage
+     and the Building points layer. GeoPackage values go into the layer's edit session (**Save** or **Roll
+     Back** in QGIS). EARF values (an EARF row takes the GeoPackage EA with the same final geocode) are saved
+     to `<EARF name>_fixed.xlsx` in the output folder, which then becomes the **2. Preliminary EARF** input.
+     An EA with no building point keeps its `hh_count`. **Run Check** then checks the updated values.
 4. Press **Run Check**. The upper table lists each check with its **Frequency**, **Auto-fix** count and
    **Recommended Action**.
 5. Click a check to see its records. Double-click a GeoPackage record to zoom to that EA.
@@ -51,6 +57,9 @@ flowchart LR
   H[Household worksheet] --> C
   C --> P[Planned fixes<br/>Recommended Action]
   B[Building points<br/>est_hhcount, optional] --> P
+  B -->|Recount Households<br/>before Run Check| R[hh_count of every EA]
+  R --> GE
+  R --> EF
   P -->|Apply Selected Fixes| GE[GeoPackage edit session]
   P -->|Apply Selected Fixes| EF["EARF _fixed.xlsx copy"]
   C --> W1["GPKG workbook<br/>Summary + 1 sheet per check + fixes"]

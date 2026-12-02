@@ -1,7 +1,7 @@
 # =====================================================================================
 # EA vs Barangay Check (GMD CO Processing > EA Tools)
-# Timestamp : 2026-11-24 20:00 (Asia/Manila, UTC+08:00)
-# Version   : 1.7.1
+# Timestamp : 2026-12-02 12:00 (Asia/Manila, UTC+08:00)
+# Version   : 1.9.0
 #
 # Changelog (oldest to newest)
 #   1.0.0  Baseline as supplied: EA vs BGY / BGY vs BGY / EA vs EA checks, snapping of selected
@@ -97,6 +97,16 @@
 #            layer (km-long edges bend ~10 cm between the CRSs), its long edges get a vertex every 100 m
 #            (DENSIFY_M) instead, and the scan copy keeps exactly what was written.
 #          - clean_vertices(): needles under 1 degree enclosing under 0.01 sqm (an overlay's leftover) are removed.
+#   1.8.0  2026-12-02  Review Added Vertices: after each snap, the vertices it added are marked (green on the old
+#            edge, orange where the outline moved, red circle when > 5 cm off; new added_vertices()). The button
+#            steps through them, largest move first, so each can be checked before saving.
+#   1.9.0  2026-12-02  Duplicates are deleted, and the added-vertex markers show when zooming to a fixed row.
+#          - Overlap between two features with the same geocode covering >= 98% (DUP_SHARE) of the smaller one
+#            is a duplicate: Snap Selected deletes the smaller copy (kind "delete") instead of cutting it to
+#            nothing. The Note names both feature ids; Switch Fix picks the other copy. Undo Last Snap restores it.
+#          - Zooming to a Snapped row draws the vertices its snap added (new added_vertices_of()) instead of
+#            the old circles, which hid them behind the blue Unmatched vertices highlight. Markers are bigger,
+#            white-outlined and drawn on top.
 # =====================================================================================
 r"""
 EA vs Barangay boundary check (QGIS), with three check modes chosen in the window:
@@ -113,7 +123,8 @@ the feature that must be fixed.
   Outside ...      the part of a feature outside its reference (cut off by a snap)
   Short of ...     reference land the feature does not reach (added by a snap; all bordering features listed)
   No matching ...  the feature's geocode is not in the reference layer (the whole feature; fix by hand)
-  Overlap          self check: land in two features (cut from the larger one; Switch Fix: the other)
+  Overlap          self check: land in two features (cut from the larger one; Switch Fix: the other;
+                   a duplicate, the same geocode twice, is fixed by deleting the smaller copy)
   Gap              self check: land enclosed by the features but in none (added to the feature with the
                    longest border along it; Switch Fix: the next bordering feature)
 
@@ -188,6 +199,7 @@ warnings.filterwarnings("ignore")
 # ================= CONFIG =================
 MIN_AREA_SQM = 0.1  # fixed: differences smaller than this are slivers and ignored (0.1 sqm)
 TOUCH_TOL_M = 1.0   # a gap within this distance of an EA counts as bordering that EA
+DUP_SHARE = 0.98  # same geocode overlapping over this share of the smaller copy = a duplicate (delete it)
 MIN_OWNER_SHARE = 0.3  # a gap is added to one EA only if that EA has at least this share of its EA border
 GRID_M = 1e-4      # fallback precision grid (0.1 mm) when an exact snap gives an invalid geometry
 SNAP_TOL_M = 2e-4  # cut / added pieces are snapped onto the EA within this distance (0.2 mm) before the overlay
@@ -791,6 +803,8 @@ def find_self_discrepancies(ea, min_area, mode="ea_ea"):
     """One layer checked against itself: overlaps between its features and gaps enclosed by them.
 
     Overlap: the shared area of two features; a snap cuts it from the larger one (Switch Fix: the other).
+    A duplicate (same geocode, the overlap covering at least DUP_SHARE of the smaller copy) is fixed by
+    deleting the smaller copy instead (kind "delete").
     Gap: a hole in the union of the features; a snap adds it to the feature with the longest border along it.
     """
     unit = MODES[mode]["unit"]
@@ -812,11 +826,21 @@ def find_self_discrepancies(ea, min_area, mode="ea_ea"):
         if len(pieces):
             a, b = pieces["a"].astype(int).values, pieces["b"].astype(int).values
             area = ea["ea_area"].values
-            fix = [x if area[x] >= area[y] else y for x, y in zip(a, b)]  # cut from the larger feature
-            keep = [y if f == x else x for x, y, f in zip(a, b, fix)]
-            src = ea.loc[fix].reset_index(drop=True)
             codes = ea["EA Geocode"].astype(str).values
             names = ea["EA"].where(ea["EA"].notna(), "").astype(str).values
+            # Duplicate: the same geocode twice, the overlap covering (nearly) all of the smaller copy. Cutting
+            # it would leave nothing, so the fix deletes the smaller copy (the later one on a tie) instead.
+            dup = np.array([codes[x] == codes[y] and pa >= DUP_SHARE * min(area[x], area[y])
+                            for x, y, pa in zip(a, b, pieces["piece_area"].values)], dtype=bool)
+            fix = [(x if area[x] < area[y] else y) if d_ else (x if area[x] >= area[y] else y)
+                   for x, y, d_ in zip(a, b, dup)]  # overlap: cut from the larger feature
+            keep = [y if f == x else x for x, y, f in zip(a, b, fix)]
+            src = ea.loc[fix].reset_index(drop=True)
+            fids = ea["src_fid"].values if "src_fid" in ea.columns else np.full(len(ea), -1)
+            notes = [f"Duplicate: {unit} {codes[x]} is in the layer twice (feature ids {fids[f]} and {fids[k]}): "
+                     f"delete the copy {fids[f]}" if d_ else
+                     f"{unit[0].upper() + unit[1:]}s {codes[x]} and {codes[y]} overlap: cut from {codes[f]} "
+                     f"(keep in {codes[k]})" for x, y, f, k, d_ in zip(a, b, fix, keep, dup)]
             found.append(gpd.GeoDataFrame({
                 "Issue": SELF_ISSUES[0],
                 "EA Geocode": [f"{codes[x]}, {codes[y]}" for x, y in zip(a, b)],
@@ -825,11 +849,10 @@ def find_self_discrepancies(ea, min_area, mode="ea_ea"):
                 "Area (sqm)": pieces["piece_area"].values,
                 "Fix EA": codes[fix],
                 "Status": STATUS_PENDING,
-                "Note": [f"{unit[0].upper() + unit[1:]}s {codes[x]} and {codes[y]} overlap: cut from {codes[f]} "
-                         f"(keep in {codes[k]})" for x, y, f, k in zip(a, b, fix, keep)],
+                "Note": notes,
                 "_ea_idx": fix,
                 "_snappable": True,
-                "_kind": "cut",
+                "_kind": np.where(dup, "delete", "cut"),
                 "_candidates": [[f, k] for f, k in zip(fix, keep)],
             }, geometry=pieces.geometry.values, crs=DATA_CRS))
 
@@ -1376,7 +1399,11 @@ def switch_fix(scan, row):
     d.at[row, "_snappable"] = True
     d.at[row, "Fix EA"] = code
     d.at[row, "Status"] = STATUS_PENDING
-    if d.at[row, "_kind"] == "cut" and len(cands) == 2:
+    if d.at[row, "_kind"] == "delete" and len(cands) == 2:
+        fids = scan.ea["src_fid"]
+        d.at[row, "Note"] = (f"Duplicate: delete the copy {fids[nxt]} (keep {fids[cands[1 - cands.index(nxt)]]}). "
+                             "Chosen with Switch Fix")
+    elif d.at[row, "_kind"] == "cut" and len(cands) == 2:
         other = scan.ea.at[cands[1 - cands.index(nxt)], "EA Geocode"]
         d.at[row, "Note"] = f"Overlap: cut from {code} (keep in {other}). Chosen with Switch Fix"
     else:
@@ -2068,6 +2095,7 @@ def snap_rows(scan, rows):
             todo.setdefault(int(d.at[r, "_ea_idx"]), []).append(r)
 
     edits = {}  # layer id -> the edits to make in that layer
+    deletes = {}  # layer id -> [(feature, its rows, fid)]: duplicate copies to delete
     vertex_todo = {}  # layer id -> [(feature, its Unmatched vertices rows)]
     undo_layers, undo_geoms = [], {}  # for undo_last_snap: (layer id, edit command), feature -> old geometry
     for idx, ea_rows in todo.items():
@@ -2090,6 +2118,9 @@ def snap_rows(scan, rows):
             fail("it was edited after the scan. Scan again")
             continue
 
+        if any(d.at[r, "_kind"] == "delete" for r in ea_rows):  # a duplicate copy: deleted whole
+            deletes.setdefault(layer_id, []).append((idx, ea_rows, fid))
+            continue
         vtx_rows = [r for r in ea_rows if d.at[r, "_kind"] == "vertex"]
         if vtx_rows:  # Unmatched vertices: matched in the layer's edit command below (share_vertices)
             vertex_todo.setdefault(layer_id, []).append((idx, vtx_rows))
@@ -2130,17 +2161,31 @@ def snap_rows(scan, rows):
 
     what = "overlaps / gaps" if scan.self_check else f"{MODES[scan.mode]['ref_unit']} boundaries"
     try:
-        for layer_id in dict.fromkeys([*edits, *vertex_todo]):
+        for layer_id in dict.fromkeys([*edits, *deletes, *vertex_todo]):
             layer_edits, vtx = edits.get(layer_id, []), vertex_todo.get(layer_id, [])
+            layer_dels = deletes.get(layer_id, [])
             ea_layer = QgsProject.instance().mapLayer(layer_id)
             if not ea_layer.isEditable() and not ea_layer.startEditing():
-                for _, ea_rows, *_ in [*layer_edits, *vtx]:
+                for _, ea_rows, *_ in [*layer_edits, *layer_dels, *vtx]:
                     outcome.update({r: (STATUS_FAILED, f"'{ea_layer.name()}' cannot be edited") for r in ea_rows})
                 continue
-            command = f"Snap {len(layer_edits)} {unit}(s) to {what}" if layer_edits else                 f"Match the vertices of {len(vtx)} {unit}(s)"
+            command = (f"Snap {len(layer_edits)} {unit}(s) to {what}" if layer_edits else
+                       f"Delete {len(layer_dels)} duplicate {unit}(s)" if layer_dels else
+                       f"Match the vertices of {len(vtx)} {unit}(s)")
             ea_layer.beginEditCommand(command)
             changed = False
             try:
+                for idx, ea_rows, fid in layer_dels:
+                    code = ea.at[idx, "EA Geocode"]
+                    if ea_layer.deleteFeature(fid):
+                        undo_geoms[idx] = ea.at[idx, "geometry"]
+                        ea.at[idx, "geometry"] = shapely.Polygon()  # gone: no longer a neighbour of anything
+                        outcome.update({r: (STATUS_DONE, f"Duplicate copy of {unit} {code} (feature id {fid}) "
+                                            "deleted") for r in ea_rows})
+                        changed = True
+                    else:
+                        outcome.update({r: (STATUS_FAILED, f"{Unit} {code} not changed: the layer refused to "
+                                            "delete the duplicate copy") for r in ea_rows})
                 for idx, ea_rows, fid, geom, new, old_area, new_area in layer_edits:
                     code = ea.at[idx, "EA Geocode"]
                     old_geom = ea.at[idx, "geometry"]
@@ -2155,6 +2200,7 @@ def snap_rows(scan, rows):
                         outcome.update({r: (STATUS_FAILED, f"{Unit} {code} not changed: the layer refused the edit")
                                         for r in ea_rows})
                 snapped = [idx for idx, *_ in layer_edits if idx in undo_geoms] + [idx for idx, _ in vtx]
+                snapped = [idx for idx in snapped if not ea.geometry[idx].is_empty]
                 if snapped and share_vertices(scan, ea_layer, snapped, undo_geoms):
                     changed = True
                 if vtx:  # each Unmatched vertices row: done only if nothing is left to match on its feature
@@ -2313,6 +2359,53 @@ def undo_last_snap(scan):
     _set_layer_values(scan, list(entry["rows"]), ["Status"])
     scan.history.pop()
     return list(entry["rows"]), None
+
+
+ON_EDGE_M = 0.001  # an added vertex within 1 mm of the feature's old outline leaves its shape unchanged
+FAR_VERTEX_M = 0.05  # an added vertex this far (5 cm) from the old outline is flagged for a closer look
+NEW_VERTEX_M = 1e-4  # more than 0.1 mm from every old vertex = added (CRS round trips move a few microns)
+
+
+def added_vertices_of(scan, idxs):
+    """added_vertices() of the features idxs, each from the latest snap that changed it."""
+    out, left = [], set(idxs)
+    for entry in reversed(scan.history):
+        mine = {i: g for i, g in entry["geoms"].items() if i in left}
+        if mine:
+            out += added_vertices(scan, {"geoms": mine})
+            left -= set(mine)
+    out.sort(key=lambda v: -v["offset"])
+    return out
+
+
+def added_vertices(scan, entry=None):
+    """The vertices the last snap (or `entry` of scan.history) put into the features: every vertex of a
+    changed feature that was not among its vertices before. Returns a list of dicts sorted by offset
+    (largest first): idx, code, point (shapely, work CRS), offset (m from the feature's OLD outline).
+
+    offset ~0  -> inserted on the old edge: shape unchanged (vertex pairing / barangay vertex).
+    offset > 0 -> the outline moved there (a cut / added piece, or a vertex moved onto a neighbour)."""
+    if entry is None:
+        if not scan.history:
+            return []
+        entry = scan.history[-1]
+    ea, out = scan.ea, []
+    for idx, old in entry["geoms"].items():
+        new = ea.at[idx, "geometry"]
+        if old is None or new is None or old.is_empty or new.is_empty:
+            continue
+        old_xy = shapely.get_coordinates(old)
+        new_xy = np.unique(shapely.get_coordinates(new), axis=0)
+        tree = shapely.STRtree(shapely.points(old_xy))
+        pts = shapely.points(new_xy)
+        _, dist = tree.query_nearest(pts, return_distance=True, all_matches=False)
+        outline = old.boundary
+        code = ea.at[idx, "EA Geocode"]
+        for p, d0 in zip(pts, dist):
+            if d0 > NEW_VERTEX_M:
+                out.append({"idx": idx, "code": code, "point": p, "offset": float(outline.distance(p))})
+    out.sort(key=lambda v: -v["offset"])
+    return out
 
 
 # ================= QGIS OUTPUT =================
@@ -2495,7 +2588,7 @@ GRP_STYLE = ("QGroupBox { font-weight:600; margin-top:6px; } "
 LEFT_WIDTH = 315
 # Map highlight on double-click / Zoom to Selected: dotted outline + circle on the discrepancy (by what a
 # snap does) and a dotted green outline of the Fix feature as it will be after Snap Selected.
-HIGHLIGHT_COLOURS = {"cut": "#ff6d00", "add": "#d50000", "none": "#616161", "after": "#00c853", "vertex": "#00acc1"}
+HIGHLIGHT_COLOURS = {"cut": "#ff6d00", "delete": "#ff6d00", "add": "#d50000", "none": "#616161", "after": "#00c853", "vertex": "#00acc1"}
 BLINKS = 6           # on/off steps of 300 ms, then the outlines stay drawn
 MAX_PREVIEWS = 50    # most "after snap" outlines drawn at once
 MIN_ZOOM_M = 55.0  # 55 m: zooming to a tiny piece (e.g. 1 sqm) still shows its surroundings
@@ -2696,7 +2789,9 @@ HELP_HTML = f"""
                             "changed) and snaps into that."),
       ("No matching &hellip;", "The feature's geocode is not in the reference layer. Fix it by hand."),
       ("Overlap", "<i>Self check.</i> Two features cover the same land. Snapping cuts it from the larger one; "
-                  "use <b>Switch Fix</b> to cut it from the other one instead."),
+                  "use <b>Switch Fix</b> to cut it from the other one instead. A <b>duplicate</b> (the same "
+                  "geocode twice, one copy covering the other) is fixed by deleting the smaller copy; the Note "
+                  "gives both feature ids, and Switch Fix picks the other copy."),
       ("Gap", "<i>Self check.</i> Land enclosed by the features but in none of them. Snapping adds it to the "
               "feature with the longest border along it; <b>Switch Fix</b> picks the next bordering feature."),
   ])}
@@ -2720,6 +2815,12 @@ HELP_HTML = f"""
                          "undo the snap before that. It is refused (nothing changes) if you edited those layers or "
                          "used Edit &gt; Undo afterwards; if their edits were saved or discarded, or a layer was "
                          "removed, the snaps can no longer be undone here."),
+      ("Review Added Vertices", "Marks every vertex the last snap added, so you can check it before saving: "
+                                "<b>green dot</b> = put on the old edge (shape unchanged), <b>orange dot</b> = "
+                                "the outline moved there, <b>red circle</b> = more than 5 cm off the old outline "
+                                "(check it). Shown by itself after each snap, and when you zoom to a <i>Snapped</i> row; press it to zoom from one vertex to "
+                                "the next, largest move first. The Log lists the ones that moved. If one looks "
+                                "wrong, use <b>Undo Last Snap</b>."),
       ("Clear", "Clears the list and the log."),
   ])}
 
@@ -3022,6 +3123,7 @@ def make_dialog_class():
             self.scan_result = None
             self.bands = []     # map highlight rubber bands
             self._blink = None  # their blink timer
+            self._review = None  # Review Added Vertices: {entry, verts, next} of the last snap reviewed
             self.running = False
             self._inputs_ok = False
             self.is_dark = self.palette().color(self.palette().Window).lightness() < 128
@@ -3212,12 +3314,24 @@ def make_dialog_class():
                 "before that. Refused if you edited those layers or used Edit > Undo afterwards; not\n"
                 "possible once their edits were saved or discarded.")
             self.undo_btn.clicked.connect(self.undo_snap)
+            self.review_btn = button("Review Added Vertices", 32, "/mActionVertexTool.svg")
+            self.review_btn.setToolTip(
+                "Mark on the map every vertex the last snap added, to check it before saving:\n"
+                "  green dot  = put on the old edge (shape unchanged)\n"
+                "  orange dot = the outline moved there\n"
+                "  red circle = more than 5 cm off the old outline (check it)\n"
+                "Press again to step to the next vertex, largest move first. Listed in the Log.")
+            self.review_btn.clicked.connect(self.review_added_vertices)
             arow.addWidget(self.select_btn, 1)
             arow.addWidget(self.zoom_button, 1)
             arow.addWidget(self.switch_btn, 1)
             arow.addWidget(self.snap_button, 2)
             arow.addWidget(self.undo_btn, 1)
             gf.addLayout(arow)
+            brow = QtWidgets.QHBoxLayout()
+            brow.addWidget(self.review_btn)
+            brow.addStretch(1)
+            gf.addLayout(brow)
             self.highlight_chk = QtWidgets.QCheckBox("Blinking dotted outline and snap preview on zoom")
             self.highlight_chk.setChecked(True)
             self.highlight_chk.setToolTip(
@@ -4013,6 +4127,7 @@ def make_dialog_class():
             self.zoom_button.setEnabled(bool(rows) and idle)
             self.snap_button.setEnabled(bool(statuses & snappable) and idle)
             self.undo_btn.setEnabled(idle and self.scan_result is not None and bool(self.scan_result.history))
+            self.review_btn.setEnabled(idle and self.scan_result is not None and bool(self.scan_result.history))
             self.select_btn.setEnabled(has_rows and idle)
             self.switch_btn.setEnabled(idle and self.scan_result is not None
                                        and any(self.can_switch(r) for r in rows))
@@ -4257,13 +4372,16 @@ def make_dialog_class():
 
             d, ea = self.scan_result.discrepancies, self.scan_result.ea
             df_rows = [self.df_row(r) for r in rows]
-            todo = {}
+            todo, done_idx = {}, set()
             for r in df_rows:
                 colour = HIGHLIGHT_COLOURS.get(d.at[r, "_kind"], HIGHLIGHT_COLOURS["none"])
                 band(d.geometry[r], colour, Qt.DashLine, 3)
+                if d.at[r, "Status"] == STATUS_DONE:  # snapped: show what the snap added, not the old circles
+                    done_idx.add(int(d.at[r, "_ea_idx"]))
+                    continue
                 # circles on the Fix feature's vertices that are out of place (not at a random inside point)
                 band(unsnapped_vertices(self.scan_result, r), colour, Qt.SolidLine, 2, QgsWkbTypes.PointGeometry, 0)
-                if d.at[r, "Status"] != STATUS_DONE and bool(d.at[r, "_snappable"]) and d.at[r, "_kind"] != "vertex":
+                if d.at[r, "Status"] != STATUS_DONE and bool(d.at[r, "_snappable"]) and d.at[r, "_kind"] not in ("vertex", "delete"):
                     todo.setdefault(int(d.at[r, "_ea_idx"]), []).append(r)
             previews = 0
             for idx, rs in list(todo.items())[:MAX_PREVIEWS]:
@@ -4272,6 +4390,12 @@ def make_dialog_class():
                 if new is not None:
                     band(new, HIGHLIGHT_COLOURS["after"], Qt.DotLine, 3, alpha=35)
                     previews += 1
+            added = added_vertices_of(self.scan_result, done_idx) if done_idx else []
+            self.draw_added_vertices(added, clear=False)
+            if done_idx:
+                far = sum(v["offset"] > FAR_VERTEX_M for v in added)
+                self.log(f"Map: {len(added):,} vertex(es) added by the snap (green on the old edge, orange moved, "
+                         f"red circle > {FAR_VERTEX_M * 100:.0f} cm off: {far:,}).")
 
             state = {"ticks": 0}
 
@@ -4362,6 +4486,88 @@ def make_dialog_class():
                 self.log(f"The changes are UNSAVED edits in {len(names)} layer(s): {', '.join(names)}. "
                          "Keep: Layer > Current Edits > Save for All Layers. Undo: Edit > Undo (per layer).")
             self.apply_filter()
+            if done:
+                self.review_added_vertices(fresh=True)
+
+        def review_added_vertices(self, _checked=False, fresh=False):
+            """Mark the vertices the last snap added (green on the old edge, orange where the outline moved,
+            red circle when more than FAR_VERTEX_M off). Pressed again: zoom to the next one, largest
+            move first. fresh=True (right after a snap) marks them without zooming."""
+            scan = self.scan_result
+            if scan is None or self.iface is None:
+                return
+            entry = scan.history[-1] if scan.history else None
+            if entry is None:
+                self.log("No snap to review.")
+                return
+            if fresh or self._review is None or self._review["entry"] is not entry:
+                verts = added_vertices(scan, entry)
+                self._review = {"entry": entry, "verts": verts, "next": 0}
+                self.draw_added_vertices(verts)
+                far = sum(v["offset"] > FAR_VERTEX_M for v in verts)
+                moved = sum(ON_EDGE_M < v["offset"] <= FAR_VERTEX_M for v in verts)
+                self.log(f"Added vertices: {len(verts):,} ({len(verts) - moved - far:,} on the old edge, "
+                         f"{moved:,} where the outline moved, {far:,} more than {FAR_VERTEX_M * 100:.0f} cm "
+                         "off - check these). Press Review Added Vertices to step through them.")
+                for v in verts[:20]:
+                    if v["offset"] > ON_EDGE_M:
+                        self.log(f"  {v['code']}: {v['offset']:.3f} m off the old outline")
+                if fresh or not verts:
+                    return
+            rv = self._review
+            if not rv["verts"]:
+                self.log("The last snap added no vertices.")
+                return
+            k = rv["next"] % len(rv["verts"])
+            rv["next"] = k + 1
+            v = rv["verts"][k]
+            canvas = self.iface.mapCanvas()
+            to_canvas = QgsCoordinateTransform(QgsCoordinateReferenceSystem(scan.crs),
+                                               canvas.mapSettings().destinationCrs(), QgsProject.instance())
+            h = 5.0  # 10 m window around the vertex (work CRS is in metres)
+            box = QgsRectangle(v["point"].x - h, v["point"].y - h, v["point"].x + h, v["point"].y + h)
+            canvas.setExtent(to_canvas.transformBoundingBox(box))
+            canvas.refresh()
+            self.log(f"Vertex {k + 1}/{len(rv['verts'])}: {v['code']}, {v['offset']:.3f} m off the old outline")
+
+        def draw_added_vertices(self, verts, clear=True):
+            """Persistent markers (until the next zoom / scan / snap / Clear) on the added vertices."""
+            if clear:
+                self.clear_highlight()
+            if not verts:
+                return
+            from qgis.gui import QgsRubberBand
+
+            canvas = self.iface.mapCanvas()
+            to_canvas = QgsCoordinateTransform(QgsCoordinateReferenceSystem(self.scan_result.crs),
+                                               canvas.mapSettings().destinationCrs(), QgsProject.instance())
+            groups = {"edge": [], "moved": [], "far": []}
+            for v in verts:
+                groups["far" if v["offset"] > FAR_VERTEX_M else "moved" if v["offset"] > ON_EDGE_M
+                       else "edge"].append(v["point"])
+            # ICON_FULL_CIRCLE is not in every QGIS version: fall back to a filled box, then the open circle
+            full = next((getattr(src, n) for src in (QgsRubberBand, getattr(QgsRubberBand, "IconType", None))
+                         for n in ("ICON_FULL_CIRCLE", "ICON_FULL_BOX") if src is not None and hasattr(src, n)),
+                        QgsRubberBand.ICON_CIRCLE)
+            styles = {"edge": ("#00c853", full, 12),
+                      "moved": ("#ff6d00", full, 14),
+                      "far": ("#d50000", QgsRubberBand.ICON_CIRCLE, 24)}
+            for name, pts in groups.items():
+                if not pts:
+                    continue
+                colour, icon, size = styles[name]
+                g = QgsGeometry()
+                g.fromWkb(shapely.to_wkb(shapely.multipoints(pts)))
+                g.transform(to_canvas)
+                b = QgsRubberBand(canvas, QgsWkbTypes.PointGeometry)
+                b.setToGeometry(g, None)
+                b.setColor(QColor(colour))
+                b.setIcon(icon)
+                b.setIconSize(size)
+                b.setWidth(3)
+                b.setSecondaryStrokeColor(QColor("white"))  # stands out on the blue vertex squares
+                b.setZValue(1000)  # above the other highlight bands
+                self.bands.append(b)
 
         def snap_into_multipart_copies(self):
             """Rows refused because their feature would get a second part (e.g. an island) in a single-part

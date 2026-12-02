@@ -38,6 +38,9 @@ validation_ids ticked in the results table:
   dup_new_ean     later records renumbered by the EADM rule (first kept)
   the others are flag only. GeoPackage fixes go to the layer's edit buffer; EARF fixes to a copy.
 
+Recount Households button (plan_hh_recount), optional, before Run Check: hh_count of EVERY EA =
+  sum of est_hhcount of its building points (rounded up), written the same way (edit buffer / _fixed copy).
+
 The engine (everything above the "window" section) has no Qt code and can be run headless.
 """
 # Menu / panel entry (read by the GMD CO Processing plugin)
@@ -812,6 +815,33 @@ def plan_fixes(df, wb, hh_sum=None, only=None):
     return pd.DataFrame(changes, columns=FIX_COLS)
 
 
+def plan_hh_recount(df, wb, hh_sum):
+    """
+    The Recount Households button: hh_count of EVERY EA = the sum of est_hhcount of its building points,
+    rounded up (not only the inv_hhcount / null_hhcount records). An EA with no building point is left alone.
+    hh_sum: GPKG {(layer_id, fid): n}, EARF {final geocode: n}. Returns a DataFrame with FIX_COLS.
+    """
+    changes = []
+    if df is None or df.empty or not hh_sum:
+        return pd.DataFrame(columns=FIX_COLS)
+    for idx, r in df.iterrows():
+        if wb == "gpkg":
+            key = (r["_layer_id"], int(r["_fid"])) if pd.notna(r["_fid"]) else None
+        else:
+            key = r["final_geocode"]
+        n = hh_sum.get(key)
+        if n is None:
+            continue
+        new, old = str(math.ceil(round(n, 6))), r["hh_count"]
+        if new == old:
+            continue
+        changes.append({"validation_id": "hh_recount", "action": "set", "field": "hh_count", "old": old,
+                        "new": new, "reason": "sum of est_hhcount of the building points in the EA, rounded up",
+                        "geocode": r["geocode"], "source": r.get("source"), "ref": r.get("ref"),
+                        **{k: r.get(k) for k in ("_fid", "_layer_id", "_path", "_sheet", "_xrow")}})
+    return pd.DataFrame(changes, columns=FIX_COLS)
+
+
 def fix_counts(plan):
     """{validation_id: number of records fixed} (a renumbered GeoPackage EA counts once)."""
     if plan is None or plan.empty:
@@ -1068,6 +1098,13 @@ or <i>estimated</i>). Otherwise press <b>Browse…</b> (it opens in that folder)
 the <b>Sheet</b>. The spreadsheets do not need to be loaded in QGIS. These three inputs are required.</li>
 <li>Optional: choose the <b>Building points</b> layer (a point layer with <code>est_hhcount</code>) so the
 household counts can be recounted. With <i>(none)</i>, the household checks are flagged only.</li>
+<li>Optional, before Run Check: press <b>Recount Households</b> to set <code>hh_count</code> of
+<b>every</b> EA to the sum of <code>est_hhcount</code> of its building points, rounded up (not only the
+flagged ones). It needs the GeoPackage and the Building points layer. The GeoPackage values go into the
+layer's edit session (Save or Roll Back in QGIS). The EARF values (EARF row = the GeoPackage EA with the
+same final geocode) are saved to <code>&lt;EARF name&gt;_fixed.xlsx</code> in the output folder, which then
+becomes the <b>Preliminary EARF</b> input. An EA with no building point keeps its <code>hh_count</code>.
+Run Check then checks the updated values.</li>
 <li>Press <b>Run Check</b>. The table on the right shows each check, how many records it found, how many
 can be fixed automatically (<b>Auto-fix</b>) and the template's <b>Recommended Action</b>.</li>
 <li>Click a check to list its records below. Double-click a GeoPackage record to zoom to the EA.</li>
@@ -1097,7 +1134,8 @@ directly so its two-row header is understood. Barangay title rows are skipped; o
 city_mun_code, barangay_code, ean</code> and the <i>EA Subject for Delineation / Merging</i> columns.
 It is required: it gives <code>earf_missing_geo</code> and the subject flags used by <code>null_remarks</code>.</li>
 <li><b>Building points</b> (optional): a point layer with an <code>est_hhcount</code> field (e.g.
-<code>bldg_point</code>). Used only for the household recount.</li>
+<code>bldg_point</code>). Used only for the household recount (the <b>Recount Households</b> button and
+the <code>inv_hhcount</code> / <code>null_hhcount</code> fixes).</li>
 </ul>
 
 <h3>Checks</h3>
@@ -1492,6 +1530,18 @@ def make_dialog_class():
             ob.addWidget(browse)
             lv.addWidget(out_box)
 
+            self.recount_btn = QtWidgets.QPushButton("Recount Households")
+            self.recount_btn.setMinimumHeight(30)
+            self.recount_btn.setToolTip(
+                "Optional, before Run Check: sets hh_count of EVERY EA to the sum of est_hhcount of its\n"
+                "building points (rounded up). Needs the Building points layer.\n"
+                "GeoPackage: into the layer's edit session (Save or Roll Back in QGIS).\n"
+                "EARF: saved to a '_fixed' copy in the output folder, which becomes the EARF input.")
+            self.recount_btn.setStyleSheet("QPushButton { background:#6a1b9a; color:white; font-weight:bold;"
+                                           " border-radius:4px; } QPushButton:disabled { background:#90a4ae; }")
+            self.recount_btn.clicked.connect(self.recount_households)
+            lv.addWidget(self.recount_btn)
+
             self.run_btn = QtWidgets.QPushButton("Run Check")
             self.run_btn.setMinimumHeight(34)
             self.run_btn.setStyleSheet("QPushButton { background:#1565c0; color:white; font-weight:bold;"
@@ -1858,44 +1908,9 @@ def make_dialog_class():
                 return
             QtWidgets.QApplication.setOverrideCursor(Qt.WaitCursor)
             try:
-                for lid, part in gp.groupby("_layer_id", sort=False):
-                    layer = QgsProject.instance().mapLayer(lid)
-                    if layer is None:
-                        self.say(f"GeoPackage layer {lid} is no longer loaded; its fixes were skipped.")
-                        continue
-                    cmap = gpkg_colmap(layer.fields().names())
-                    if not layer.isEditable() and not layer.startEditing():
-                        raise RuntimeError(f"'{layer.name()}' cannot be edited.")
-                    layer.beginEditCommand("EARF inconsistency fixes")
-                    try:
-                        failed = 0
-                        for _, r in part[part["action"] == "set"].iterrows():
-                            name = cmap.get(r["field"])
-                            idx = layer.fields().indexOf(name) if name else -1
-                            if idx < 0 or not layer.changeAttributeValue(
-                                    int(r["_fid"]), idx, field_value(layer, name, r["new"])):
-                                failed += 1
-                        dels = [int(f) for f in part.loc[part["action"] == "delete", "_fid"]]
-                        if dels and not layer.deleteFeatures(dels):
-                            failed += len(dels)
-                        layer.endEditCommand()
-                    except Exception:
-                        layer.destroyEditCommand()
-                        raise
-                    layer.triggerRepaint()
-                    self.say(f"'{layer.name()}': {len(part) - failed} fix(es) in the edit session"
-                             + (f", {failed} could not be applied" if failed else "")
-                             + ". Save the layer edits to keep them.")
+                self._apply_gpkg_plan(gp, "EARF inconsistency fixes")
                 if earf_out:
-                    os.makedirs(os.path.dirname(earf_out), exist_ok=True)
-                    apply_earf_fixes(ep, earf_out)
-                    self.say(f"Saved the fixed EARF: {earf_out}")
-                    sheet = self.earf_list.sheet.currentData()
-                    self.earf_list.path.setText(earf_out)
-                    self.earf_list._load_sheets()
-                    i = self.earf_list.sheet.findData(sheet)
-                    if i >= 0:
-                        self.earf_list.sheet.setCurrentIndex(i)
+                    self._write_fixed_earf(ep, earf_out)
             except PermissionError as exc:
                 QtWidgets.QMessageBox.critical(self, DIALOG_TITLE,
                                                f"Cannot write the fixed EARF (is it open in Excel?)\n{exc}")
@@ -1925,6 +1940,120 @@ def make_dialog_class():
             self.say("Re-checking with the fixes applied…")
             self.run(keep_applied=True)
             self.applied_plans = applied
+
+        def _apply_gpkg_plan(self, gp, command):
+            """Put the GeoPackage part of a plan into each layer's edit session (one undo command)."""
+            for lid, part in gp.groupby("_layer_id", sort=False):
+                layer = QgsProject.instance().mapLayer(lid)
+                if layer is None:
+                    self.say(f"GeoPackage layer {lid} is no longer loaded; its fixes were skipped.")
+                    continue
+                cmap = gpkg_colmap(layer.fields().names())
+                if not layer.isEditable() and not layer.startEditing():
+                    raise RuntimeError(f"'{layer.name()}' cannot be edited.")
+                layer.beginEditCommand(command)
+                try:
+                    failed = 0
+                    for _, r in part[part["action"] == "set"].iterrows():
+                        name = cmap.get(r["field"])
+                        idx = layer.fields().indexOf(name) if name else -1
+                        if idx < 0 or not layer.changeAttributeValue(
+                                int(r["_fid"]), idx, field_value(layer, name, r["new"])):
+                            failed += 1
+                    dels = [int(f) for f in part.loc[part["action"] == "delete", "_fid"]]
+                    if dels and not layer.deleteFeatures(dels):
+                        failed += len(dels)
+                    layer.endEditCommand()
+                except Exception:
+                    layer.destroyEditCommand()
+                    raise
+                layer.triggerRepaint()
+                self.say(f"'{layer.name()}': {len(part) - failed} change(s) in the edit session"
+                         + (f", {failed} could not be applied" if failed else "")
+                         + ". Save the layer edits to keep them.")
+
+        def _write_fixed_earf(self, ep, earf_out):
+            """Write the EARF part of a plan to the _fixed copy and make that copy the EARF input."""
+            os.makedirs(os.path.dirname(earf_out), exist_ok=True)
+            apply_earf_fixes(ep, earf_out)
+            self.say(f"Saved the fixed EARF: {earf_out}")
+            sheet = self.earf_list.sheet.currentData()
+            self.earf_list.path.setText(earf_out)
+            self.earf_list._load_sheets()
+            i = self.earf_list.sheet.findData(sheet)
+            if i >= 0:
+                self.earf_list.sheet.setCurrentIndex(i)
+
+        def recount_households(self):
+            """Recount Households button: hh_count of every EA from the building points, before Run Check."""
+            g, e = self.gpkg_list.ticked_layers(), self.earf_list.ticked_layers()
+            bldg = self.bldg_list.layer()
+            if not g or bldg is None:
+                QtWidgets.QMessageBox.warning(self, DIALOG_TITLE, "Choose the EA GeoPackage and the Building "
+                                              "points layer to recount the households.")
+                return
+            self.recount_btn.setEnabled(False)
+            self.run_btn.setEnabled(False)
+            self.progress.setRange(0, 0)
+            QtWidgets.QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                self.say(f"Recounting households from '{bldg.name()}' ({bldg_field(bldg)})…")
+                by_fid, by_geo = self._hh_sums(g, bldg)
+                gpkg = self._read_gpkg(g)
+                earf = self._read_sheets(e, read_earf, "EARF") if e else None
+                gp = plan_hh_recount(gpkg, "gpkg", by_fid)
+                ep = plan_hh_recount(earf, "earf", by_geo)
+                folder = self.out_edit.text().strip()
+                earf_out = fixed_copy_path(ep["_path"].iloc[0], folder or None) if not ep.empty else None
+                no_pts = len(gpkg) - len(by_fid)
+            except Exception as exc:
+                self.say(f"ERROR: {exc}")
+                self.say(traceback.format_exc())
+                QtWidgets.QMessageBox.critical(self, DIALOG_TITLE, str(exc))
+                return
+            finally:
+                QtWidgets.QApplication.restoreOverrideCursor()
+                self.progress.setRange(0, 1)
+                self.progress.setValue(1)
+                self.recount_btn.setEnabled(True)
+                self.run_btn.setEnabled(True)
+            if no_pts > 0:
+                self.say(f"{no_pts} GeoPackage EA(s) have no building point; their hh_count is left as is.")
+            if gp.empty and ep.empty:
+                self.say("Recount: every hh_count already equals its building-point recount.")
+                QtWidgets.QMessageBox.information(self, DIALOG_TITLE, "Nothing to update: every hh_count "
+                                                  "already equals the building-point recount.")
+                return
+            msg = []
+            if not gp.empty:
+                msg.append(f"GeoPackage: {len(gp)} EA(s) get a new hh_count, in the layer's edit session. "
+                           "Save (or Roll Back) the layer edits in QGIS.")
+            if earf_out:
+                msg.append(f"EARF: {len(ep)} row(s) get a new hh_count, saved to a copy:\n{earf_out}\n"
+                           "The original EARF is not changed; the copy becomes the EARF input.")
+            elif not e:
+                msg.append("EARF: no Preliminary EARF chosen, so it is not updated.")
+            if QtWidgets.QMessageBox.question(self, DIALOG_TITLE, "\n\n".join(msg) + "\n\nUpdate hh_count?") \
+                    != QtWidgets.QMessageBox.Yes:
+                return
+            QtWidgets.QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                self._apply_gpkg_plan(gp, "Recount households (hh_count)")
+                if earf_out:
+                    self._write_fixed_earf(ep, earf_out)
+            except PermissionError as exc:
+                QtWidgets.QMessageBox.critical(self, DIALOG_TITLE,
+                                               f"Cannot write the fixed EARF (is it open in Excel?)\n{exc}")
+                return
+            except Exception as exc:
+                self.say(f"ERROR: {exc}")
+                self.say(traceback.format_exc())
+                QtWidgets.QMessageBox.critical(self, DIALOG_TITLE, str(exc))
+                return
+            finally:
+                QtWidgets.QApplication.restoreOverrideCursor()
+            self.summary.setText(f"hh_count recounted ({len(gp)} GeoPackage EA(s), {len(ep)} EARF row(s) "
+                                 "updated). Press Run Check to check the updated data.")
 
         def ticked(self, wb):
             return {cid for w, cid in self.selected if w == wb}

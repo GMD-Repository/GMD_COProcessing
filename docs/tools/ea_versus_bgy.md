@@ -38,6 +38,7 @@ Requires `geopandas`, `pandas`, `pyogrio` and `shapely` in the QGIS Python.
    same for several rows. Untick **Blinking dotted outline and snap preview on zoom** (Snap panel) to get
    only the plain red flash.
 6. Select the rows to fix (**Switch Fix** changes which feature takes them) and press **Snap Selected**.
+   The vertices the snap added are marked on the map; press **Review Added Vertices** to step through them.
    Changed your mind? **Undo Last Snap** takes it back.
 
 ### The list and buttons
@@ -62,6 +63,7 @@ narrow it; the magnifier button next to them zooms to the selected rows.
 | **Snap Selected** | Changes the features named in **Fix** for the selected rows. |
 | **Match Vertices** | Pairs the vertices along every shared edge of the checked layer: a vertex within 1 cm of a neighbour's edge is moved onto it and added to the neighbour, so both hold the same point. In EA vs BGY, a vertex on its barangay line is never moved. Undo Last Snap takes it back. |
 | **Undo Last Snap** | Takes back the last snap or Match Vertices (see Safety checks and saving). |
+| **Review Added Vertices** | Marks every vertex the last snap added: green dot = put on the old edge (shape unchanged), orange dot = the outline moved there, red circle = more than 5 cm off the old outline (check it). Shown by itself after each snap and when you zoom to a **Snapped** row; each press zooms to the next vertex, largest move first, and the Log lists the moved ones. If one looks wrong, press **Undo Last Snap**. |
 | **Clear** (left column) | Clears the list and the log. |
 
 ### Ticking layers
@@ -118,7 +120,10 @@ flowchart LR
      copy, and they are already saved there, so earlier snaps on that layer can no longer be undone.
    - **No matching:** features whose key is not in the reference; the whole feature is listed.
 3. **Self check (no reference).**
-   - **Overlap:** the shared area of two features, cut from the larger one.
+   - **Overlap:** the shared area of two features, cut from the larger one. A **duplicate** (the same
+     geocode twice, where the overlap covers at least 98% of the smaller copy) can't be cut, because nothing
+     would be left. Snapping deletes the smaller copy instead. The Note gives both feature ids, and
+     **Switch Fix** deletes the other copy.
    - **Gap:** land enclosed by the features but in none, added to the feature with the longest border along
      it.
 4. **Filter.** Pieces smaller than 0.1 m² (slivers) are dropped, and the rest are sorted by area.
