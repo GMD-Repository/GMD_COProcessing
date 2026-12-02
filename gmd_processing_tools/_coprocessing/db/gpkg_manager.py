@@ -521,6 +521,7 @@ def export_matched_records_to_gpkg(
     if not records:
         return 0, 0
 
+    target_pppmm = str(city_mun).strip()[:5] if (city_mun and len(str(city_mun).strip()) >= 5 and str(city_mun).strip()[:5].isdigit()) else ""
     target_crs = QgsCoordinateReferenceSystem(crs_auth_id)
 
     # 1. Geographic lookup preparation from popcen_database.db
@@ -681,6 +682,8 @@ def export_matched_records_to_gpkg(
 
                     attrs = {f: feat[f] for f in field_names}
                     gc = build_geocode(attrs, GPKG_EARF_FIELDS)
+                    if target_pppmm and gc and len(gc) >= 5 and gc[:5] != target_pppmm:
+                        continue
 
                     m_uuid = ""
                     for u_k in ("map_uuid", "uuid"):
@@ -858,7 +861,6 @@ def export_matched_records_to_gpkg(
                         records_by_bgy_ean[bk].append(r)
 
         total_polygons = len(raw_polygons)
-        target_pppmm = str(city_mun).strip()[:5] if (city_mun and len(str(city_mun).strip()) >= 5 and str(city_mun).strip()[:5].isdigit()) else ""
         seen_output_uuids: Set[str] = set()
         seen_ea_geocodes: Set[str] = set()
         for idx, poly in enumerate(raw_polygons):
