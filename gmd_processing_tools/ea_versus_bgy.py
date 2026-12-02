@@ -1,7 +1,7 @@
 # =====================================================================================
 # EA vs Barangay Check (GMD CO Processing > EA Tools)
-# Timestamp : 2026-11-24 20:00 (Asia/Manila, UTC+08:00)
-# Version   : 1.7.1
+# Timestamp : 2026-12-02 12:00 (Asia/Manila, UTC+08:00)
+# Version   : 1.8.0
 #
 # Changelog (oldest to newest)
 #   1.0.0  Baseline as supplied: EA vs BGY / BGY vs BGY / EA vs EA checks, snapping of selected
@@ -97,6 +97,9 @@
 #            layer (km-long edges bend ~10 cm between the CRSs), its long edges get a vertex every 100 m
 #            (DENSIFY_M) instead, and the scan copy keeps exactly what was written.
 #          - clean_vertices(): needles under 1 degree enclosing under 0.01 sqm (an overlay's leftover) are removed.
+#   1.8.0  2026-12-02  Review Added Vertices: after each snap, the vertices it added are marked (green on the old
+#            edge, orange where the outline moved, red circle when > 5 cm off; new added_vertices()). The button
+#            steps through them, largest move first, so each can be checked before saving.
 # =====================================================================================
 r"""
 EA vs Barangay boundary check (QGIS), with three check modes chosen in the window:
@@ -2315,6 +2318,41 @@ def undo_last_snap(scan):
     return list(entry["rows"]), None
 
 
+ON_EDGE_M = 0.001  # an added vertex within 1 mm of the feature's old outline leaves its shape unchanged
+FAR_VERTEX_M = 0.05  # an added vertex this far (5 cm) from the old outline is flagged for a closer look
+NEW_VERTEX_M = 1e-4  # more than 0.1 mm from every old vertex = added (CRS round trips move a few microns)
+
+
+def added_vertices(scan, entry=None):
+    """The vertices the last snap (or `entry` of scan.history) put into the features: every vertex of a
+    changed feature that was not among its vertices before. Returns a list of dicts sorted by offset
+    (largest first): idx, code, point (shapely, work CRS), offset (m from the feature's OLD outline).
+
+    offset ~0  -> inserted on the old edge: shape unchanged (vertex pairing / barangay vertex).
+    offset > 0 -> the outline moved there (a cut / added piece, or a vertex moved onto a neighbour)."""
+    if entry is None:
+        if not scan.history:
+            return []
+        entry = scan.history[-1]
+    ea, out = scan.ea, []
+    for idx, old in entry["geoms"].items():
+        new = ea.at[idx, "geometry"]
+        if old is None or new is None or old.is_empty or new.is_empty:
+            continue
+        old_xy = shapely.get_coordinates(old)
+        new_xy = np.unique(shapely.get_coordinates(new), axis=0)
+        tree = shapely.STRtree(shapely.points(old_xy))
+        pts = shapely.points(new_xy)
+        _, dist = tree.query_nearest(pts, return_distance=True, all_matches=False)
+        outline = old.boundary
+        code = ea.at[idx, "EA Geocode"]
+        for p, d0 in zip(pts, dist):
+            if d0 > NEW_VERTEX_M:
+                out.append({"idx": idx, "code": code, "point": p, "offset": float(outline.distance(p))})
+    out.sort(key=lambda v: -v["offset"])
+    return out
+
+
 # ================= QGIS OUTPUT =================
 ISSUE_COLOURS = mode_issues("ea_bgy", False)  # EA vs BGY (kept for older callers)
 
@@ -2720,6 +2758,12 @@ HELP_HTML = f"""
                          "undo the snap before that. It is refused (nothing changes) if you edited those layers or "
                          "used Edit &gt; Undo afterwards; if their edits were saved or discarded, or a layer was "
                          "removed, the snaps can no longer be undone here."),
+      ("Review Added Vertices", "Marks every vertex the last snap added, so you can check it before saving: "
+                                "<b>green dot</b> = put on the old edge (shape unchanged), <b>orange dot</b> = "
+                                "the outline moved there, <b>red circle</b> = more than 5 cm off the old outline "
+                                "(check it). Shown by itself after each snap; press it to zoom from one vertex to "
+                                "the next, largest move first. The Log lists the ones that moved. If one looks "
+                                "wrong, use <b>Undo Last Snap</b>."),
       ("Clear", "Clears the list and the log."),
   ])}
 
@@ -3022,6 +3066,7 @@ def make_dialog_class():
             self.scan_result = None
             self.bands = []     # map highlight rubber bands
             self._blink = None  # their blink timer
+            self._review = None  # Review Added Vertices: {entry, verts, next} of the last snap reviewed
             self.running = False
             self._inputs_ok = False
             self.is_dark = self.palette().color(self.palette().Window).lightness() < 128
@@ -3212,12 +3257,24 @@ def make_dialog_class():
                 "before that. Refused if you edited those layers or used Edit > Undo afterwards; not\n"
                 "possible once their edits were saved or discarded.")
             self.undo_btn.clicked.connect(self.undo_snap)
+            self.review_btn = button("Review Added Vertices", 32, "/mActionVertexTool.svg")
+            self.review_btn.setToolTip(
+                "Mark on the map every vertex the last snap added, to check it before saving:\n"
+                "  green dot  = put on the old edge (shape unchanged)\n"
+                "  orange dot = the outline moved there\n"
+                "  red circle = more than 5 cm off the old outline (check it)\n"
+                "Press again to step to the next vertex, largest move first. Listed in the Log.")
+            self.review_btn.clicked.connect(self.review_added_vertices)
             arow.addWidget(self.select_btn, 1)
             arow.addWidget(self.zoom_button, 1)
             arow.addWidget(self.switch_btn, 1)
             arow.addWidget(self.snap_button, 2)
             arow.addWidget(self.undo_btn, 1)
             gf.addLayout(arow)
+            brow = QtWidgets.QHBoxLayout()
+            brow.addWidget(self.review_btn)
+            brow.addStretch(1)
+            gf.addLayout(brow)
             self.highlight_chk = QtWidgets.QCheckBox("Blinking dotted outline and snap preview on zoom")
             self.highlight_chk.setChecked(True)
             self.highlight_chk.setToolTip(
@@ -4013,6 +4070,7 @@ def make_dialog_class():
             self.zoom_button.setEnabled(bool(rows) and idle)
             self.snap_button.setEnabled(bool(statuses & snappable) and idle)
             self.undo_btn.setEnabled(idle and self.scan_result is not None and bool(self.scan_result.history))
+            self.review_btn.setEnabled(idle and self.scan_result is not None and bool(self.scan_result.history))
             self.select_btn.setEnabled(has_rows and idle)
             self.switch_btn.setEnabled(idle and self.scan_result is not None
                                        and any(self.can_switch(r) for r in rows))
@@ -4362,6 +4420,81 @@ def make_dialog_class():
                 self.log(f"The changes are UNSAVED edits in {len(names)} layer(s): {', '.join(names)}. "
                          "Keep: Layer > Current Edits > Save for All Layers. Undo: Edit > Undo (per layer).")
             self.apply_filter()
+            if done:
+                self.review_added_vertices(fresh=True)
+
+        def review_added_vertices(self, _checked=False, fresh=False):
+            """Mark the vertices the last snap added (green on the old edge, orange where the outline moved,
+            red circle when more than FAR_VERTEX_M off). Pressed again: zoom to the next one, largest
+            move first. fresh=True (right after a snap) marks them without zooming."""
+            scan = self.scan_result
+            if scan is None or self.iface is None:
+                return
+            entry = scan.history[-1] if scan.history else None
+            if entry is None:
+                self.log("No snap to review.")
+                return
+            if fresh or self._review is None or self._review["entry"] is not entry:
+                verts = added_vertices(scan, entry)
+                self._review = {"entry": entry, "verts": verts, "next": 0}
+                self.draw_added_vertices(verts)
+                far = sum(v["offset"] > FAR_VERTEX_M for v in verts)
+                moved = sum(ON_EDGE_M < v["offset"] <= FAR_VERTEX_M for v in verts)
+                self.log(f"Added vertices: {len(verts):,} ({len(verts) - moved - far:,} on the old edge, "
+                         f"{moved:,} where the outline moved, {far:,} more than {FAR_VERTEX_M * 100:.0f} cm "
+                         "off - check these). Press Review Added Vertices to step through them.")
+                for v in verts[:20]:
+                    if v["offset"] > ON_EDGE_M:
+                        self.log(f"  {v['code']}: {v['offset']:.3f} m off the old outline")
+                if fresh or not verts:
+                    return
+            rv = self._review
+            if not rv["verts"]:
+                self.log("The last snap added no vertices.")
+                return
+            k = rv["next"] % len(rv["verts"])
+            rv["next"] = k + 1
+            v = rv["verts"][k]
+            canvas = self.iface.mapCanvas()
+            to_canvas = QgsCoordinateTransform(QgsCoordinateReferenceSystem(scan.crs),
+                                               canvas.mapSettings().destinationCrs(), QgsProject.instance())
+            h = 5.0  # 10 m window around the vertex (work CRS is in metres)
+            box = QgsRectangle(v["point"].x - h, v["point"].y - h, v["point"].x + h, v["point"].y + h)
+            canvas.setExtent(to_canvas.transformBoundingBox(box))
+            canvas.refresh()
+            self.log(f"Vertex {k + 1}/{len(rv['verts'])}: {v['code']}, {v['offset']:.3f} m off the old outline")
+
+        def draw_added_vertices(self, verts):
+            """Persistent markers (until the next zoom / scan / snap / Clear) on the added vertices."""
+            self.clear_highlight()
+            if not verts:
+                return
+            from qgis.gui import QgsRubberBand
+
+            canvas = self.iface.mapCanvas()
+            to_canvas = QgsCoordinateTransform(QgsCoordinateReferenceSystem(self.scan_result.crs),
+                                               canvas.mapSettings().destinationCrs(), QgsProject.instance())
+            groups = {"edge": [], "moved": [], "far": []}
+            for v in verts:
+                groups["far" if v["offset"] > FAR_VERTEX_M else "moved" if v["offset"] > ON_EDGE_M
+                       else "edge"].append(v["point"])
+            styles = {"edge": ("#00c853", QgsRubberBand.ICON_FULL_CIRCLE, 7),
+                      "moved": ("#ff6d00", QgsRubberBand.ICON_FULL_CIRCLE, 9),
+                      "far": ("#d50000", QgsRubberBand.ICON_CIRCLE, 18)}
+            for name, pts in groups.items():
+                if not pts:
+                    continue
+                colour, icon, size = styles[name]
+                g = QgsGeometry()
+                g.fromWkb(shapely.to_wkb(shapely.multipoints(pts)))
+                g.transform(to_canvas)
+                b = QgsRubberBand(canvas, QgsWkbTypes.PointGeometry)
+                b.setToGeometry(g, None)
+                b.setColor(QColor(colour))
+                b.setIcon(icon)
+                b.setIconSize(size)
+                b.setWidth(2)
+                self.bands.append(b)
 
         def snap_into_multipart_copies(self):
             """Rows refused because their feature would get a second part (e.g. an island) in a single-part
