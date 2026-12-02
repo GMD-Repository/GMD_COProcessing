@@ -4545,8 +4545,12 @@ def make_dialog_class():
             for v in verts:
                 groups["far" if v["offset"] > FAR_VERTEX_M else "moved" if v["offset"] > ON_EDGE_M
                        else "edge"].append(v["point"])
-            styles = {"edge": ("#00c853", QgsRubberBand.ICON_FULL_CIRCLE, 12),
-                      "moved": ("#ff6d00", QgsRubberBand.ICON_FULL_CIRCLE, 14),
+            # ICON_FULL_CIRCLE is not in every QGIS version: fall back to a filled box, then the open circle
+            full = next((getattr(src, n) for src in (QgsRubberBand, getattr(QgsRubberBand, "IconType", None))
+                         for n in ("ICON_FULL_CIRCLE", "ICON_FULL_BOX") if src is not None and hasattr(src, n)),
+                        QgsRubberBand.ICON_CIRCLE)
+            styles = {"edge": ("#00c853", full, 12),
+                      "moved": ("#ff6d00", full, 14),
                       "far": ("#d50000", QgsRubberBand.ICON_CIRCLE, 24)}
             for name, pts in groups.items():
                 if not pts:
