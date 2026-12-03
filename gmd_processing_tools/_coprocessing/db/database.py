@@ -5039,8 +5039,9 @@ class POPCENDatabase:
                 SELECT DISTINCT SUBSTR(geocode, 1, 5) 
                 FROM gpkg_records 
                 WHERE geocode IS NOT NULL 
-                  AND LENGTH(geocode) >= 5 
-                  AND SUBSTR(geocode, 4, 2) != '00'
+                  AND LENGTH(geocode) >= 8 
+                  AND SUBSTR(geocode, 1, 5) != '00000'
+                  AND NOT (SUBSTR(geocode, 4, 2) = '00' AND SUBSTR(geocode, 6, 3) = '000')
                 ORDER BY SUBSTR(geocode, 1, 5)
             """)
             codes = [str(r[0]).strip() for r in cur.fetchall() if r[0]]
@@ -5519,11 +5520,12 @@ class POPCENDatabase:
                     FROM earf_records 
                     WHERE geocode IS NOT NULL 
                       AND LENGTH(geocode) = 14 
-                      AND SUBSTR(geocode, 4, 2) != '00'
+                      AND SUBSTR(geocode, 1, 5) != '00000'
+                      AND NOT (SUBSTR(geocode, 4, 2) = '00' AND SUBSTR(geocode, 6, 3) = '000')
                 """)
                 for r in cur.fetchall():
                     c = str(r[0]).strip()
-                    if len(c) == 5 and not c.endswith("00"):
+                    if len(c) == 5 and c != "00000":
                         codes.add(c)
 
         if self.is_gpkg_populated():
@@ -5534,11 +5536,12 @@ class POPCENDatabase:
                     FROM gpkg_records 
                     WHERE geocode IS NOT NULL 
                       AND LENGTH(geocode) = 14 
-                      AND SUBSTR(geocode, 4, 2) != '00'
+                      AND SUBSTR(geocode, 1, 5) != '00000'
+                      AND NOT (SUBSTR(geocode, 4, 2) = '00' AND SUBSTR(geocode, 6, 3) = '000')
                 """)
                 for r in cur.fetchall():
                     c = str(r[0]).strip()
-                    if len(c) == 5 and not c.endswith("00"):
+                    if len(c) == 5 and c != "00000":
                         codes.add(c)
 
         if not codes:
@@ -5548,12 +5551,13 @@ class POPCENDatabase:
                     SELECT DISTINCT SUBSTR(geocode, 1, 5) 
                     FROM matched_records 
                     WHERE geocode IS NOT NULL 
-                      AND LENGTH(geocode) >= 5 
-                      AND SUBSTR(geocode, 4, 2) != '00'
+                      AND LENGTH(geocode) >= 8 
+                      AND SUBSTR(geocode, 1, 5) != '00000'
+                      AND NOT (SUBSTR(geocode, 4, 2) = '00' AND SUBSTR(geocode, 6, 3) = '000')
                 """)
                 for r in cur.fetchall():
                     c = str(r[0]).strip()
-                    if len(c) == 5 and not c.endswith("00"):
+                    if len(c) == 5 and c != "00000":
                         codes.add(c)
 
         if not codes:
@@ -5628,12 +5632,13 @@ class POPCENDatabase:
                 SELECT DISTINCT SUBSTR(geocode, 1, 5) 
                 FROM matched_records 
                 WHERE geocode IS NOT NULL 
-                  AND LENGTH(geocode) >= 5 
-                  AND SUBSTR(geocode, 4, 2) != '00'
+                  AND LENGTH(geocode) >= 8 
+                  AND SUBSTR(geocode, 1, 5) != '00000'
+                  AND NOT (SUBSTR(geocode, 4, 2) = '00' AND SUBSTR(geocode, 6, 3) = '000')
             """)
             for r in cur.fetchall():
                 c = str(r[0]).strip()
-                if len(c) == 5 and not c.endswith("00"):
+                if len(c) == 5 and c != "00000":
                     codes.add(c)
 
         if not codes:
