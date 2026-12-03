@@ -863,6 +863,8 @@ def export_matched_records_to_gpkg(
         total_polygons = len(raw_polygons)
         seen_output_uuids: Set[str] = set()
         seen_ea_geocodes: Set[str] = set()
+        seen_source_uuids: Set[str] = set()
+        used_record_ids: Set[int] = set()
         for idx, poly in enumerate(raw_polygons):
             if progress_callback and idx % 50 == 0:
                 pct = 30 + int((idx / max(total_polygons, 1)) * 65)
@@ -875,18 +877,32 @@ def export_matched_records_to_gpkg(
             p_ean = poly["ean_norm"]
             p_bgy = poly["bgy_gc"]
 
-            # Match reconciled record
+            # Skip exact duplicate polygon from multiple geometry sources (same non-empty map_uuid + same geocode)
+            if p_uuid and p_uuid in seen_source_uuids:
+                continue
+
+            # Match reconciled record (preferring unused records so split/delineated parts each get their own recoded EA)
+            def _pick_unused(cand_list):
+                if not cand_list:
+                    return None
+                for cand in cand_list:
+                    if id(cand) not in used_record_ids:
+                        return cand
+                return None
+
             r = None
             if p_uuid and p_uuid in records_by_uuid:
                 r = records_by_uuid[p_uuid]
-            elif p_bgy and p_ean and (p_bgy, p_ean) in records_by_bgy_ean and records_by_bgy_ean[(p_bgy, p_ean)]:
-                r = records_by_bgy_ean[(p_bgy, p_ean)][0]
-            elif p_gc and p_gc in records_by_gc and records_by_gc[p_gc]:
-                r = records_by_gc[p_gc][0]
-            elif p_ean and p_ean in records_by_ean and records_by_ean[p_ean]:
-                r = records_by_ean[p_ean][0]
+            elif p_bgy and p_ean and (p_bgy, p_ean) in records_by_bgy_ean:
+                r = _pick_unused(records_by_bgy_ean[(p_bgy, p_ean)])
+            if r is None and p_gc and p_gc in records_by_gc:
+                r = _pick_unused(records_by_gc[p_gc])
+            if r is None and p_ean and p_ean in records_by_ean:
+                r = _pick_unused(records_by_ean[p_ean])
 
-            if r is None:
+            if r is not None:
+                used_record_ids.add(id(r))
+            else:
                 r = {}
 
             meta = gpkg_meta_by_uuid.get(p_uuid) or gpkg_meta.get(p_gc) or (gpkg_meta_by_bgy_ean.get((p_bgy, p_ean)) if p_bgy and p_ean else None) or {}
@@ -943,6 +959,8 @@ def export_matched_records_to_gpkg(
                 if ea_gc in seen_ea_geocodes:
                     continue
                 seen_ea_geocodes.add(ea_gc)
+            if p_uuid:
+                seen_source_uuids.add(p_uuid)
 
             r_code = to_whole_number_str(attrs.get("region_code") or r.get("region_code") or "").replace(".0", "").strip()
             if not r_code:

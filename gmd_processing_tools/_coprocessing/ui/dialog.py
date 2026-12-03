@@ -730,8 +730,11 @@ def load_gpkg_data(sources_str):
     else:
         df["eacount"] = df["eacount"].fillna("1")
     for c in df.columns:
-        if c.strip().lower() in ("code", "hhcount", "sy", "hh_count", "bldgcount", "bldg_count", "eacount", "hh count", "bldg count", "ea count"):
+        c_low = c.strip().lower()
+        if c_low in ("code", "hhcount", "sy", "hh_count", "bldgcount", "bldg_count", "eacount", "hh count", "bldg count", "ea count"):
             df[c] = df[c].apply(to_whole_number_str)
+        elif c_low in ("ea_type", "type", "ea type"):
+            df[c] = df[c].apply(lambda v: "RETAINED" if str(v or "").strip().lower() == "restored previous ea" else v)
     df, summary = analyze_gpkg_consistency(df)
     df._consistency_summary = summary
     return df
@@ -6823,6 +6826,11 @@ class COProcessingDialog(QDialog):
 
         if earf_dfs:
             self.earf_df = pd.concat(earf_dfs, ignore_index=True)
+            for col in self.earf_df.columns:
+                if str(col).strip().lower() in ("ea type", "ea_type", "type"):
+                    self.earf_df[col] = self.earf_df[col].apply(
+                        lambda v: "RETAINED" if str(v or "").strip().lower() == "restored previous ea" else v
+                    )
         else:
             self.earf_df = pd.DataFrame()
 

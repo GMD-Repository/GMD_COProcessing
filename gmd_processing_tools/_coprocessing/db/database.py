@@ -3101,6 +3101,7 @@ class POPCENDatabase:
             cur.execute("CREATE INDEX IF NOT EXISTS idx_earf_file ON earf_records(source_file);")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_earf_name ON earf_records(areaname);")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_earf_consistency ON earf_records(consistency_status);")
+            cur.execute("UPDATE earf_records SET ea_type = 'RETAINED' WHERE UPPER(TRIM(COALESCE(ea_type, ''))) = 'RESTORED PREVIOUS EA';")
             cur.execute("""
             UPDATE earf_records 
             SET source_year = CASE 
@@ -3201,6 +3202,7 @@ class POPCENDatabase:
                 if col in existing_gpkg_cols:
                     cur.execute(f"UPDATE gpkg_records SET {col} = SUBSTR({col}, 1, LENGTH({col}) - 2) WHERE {col} LIKE '%.0'")
                     cur.execute(f"UPDATE gpkg_records SET {col} = SUBSTR({col}, 1, LENGTH({col}) - 3) WHERE {col} LIKE '%.00'")
+            cur.execute("UPDATE gpkg_records SET ea_type = 'RETAINED' WHERE UPPER(TRIM(COALESCE(ea_type, ''))) = 'RESTORED PREVIOUS EA'")
             conn.commit()
 
     def _migrate_legacy_tables_if_needed(self):
@@ -3921,7 +3923,7 @@ class POPCENDatabase:
                         "new_enumeration_area_code": ne_str,
                         "household_count": _get_val(["household count (2026)", "household count", "household_count", "hh_count", "hhcount"]),
                         "building_count": _get_val(["building count (2026)", "building count", "building_count", "bldg_count", "bldgcount"]),
-                        "ea_type": _get_val(["ea type", "ea_type", "type"]),
+                        "ea_type": (lambda v: "RETAINED" if v.strip().lower() == "restored previous ea" else v)(_get_val(["ea type", "ea_type", "type"])),
                         "source_year": _get_val(["source year", "source_year", "sy", "source yr", "year"]),
                         "remarks": _get_val(["remarks", "remark", "notes"]),
                         "source_file": fname,
@@ -4639,7 +4641,7 @@ class POPCENDatabase:
                 "new_ean": _find_val(r_dict, ["new_ean", "code", "new_ea_code", "new enumeration area code", "new_enumeration_area_code"]),
                 "hh_count": to_whole_number_str(_find_val(r_dict, ["hh_count", "hhcount", "household_count", "household count", "number_of_households", "number of households"])),
                 "bldg_count": to_whole_number_str(_find_val(r_dict, ["bldg_count", "bldgcount", "building_count", "building count", "number_of_buildings", "number of buildings"])),
-                "ea_type": _find_val(r_dict, ["ea_type", "type", "ea type"]),
+                "ea_type": (lambda v: "RETAINED" if v.strip().lower() == "restored previous ea" else v)(_find_val(r_dict, ["ea_type", "type", "ea type"])),
                 "eacount": to_whole_number_str(_find_val(r_dict, ["eacount", "ea_count", "number_of_eas", "number of eas"])),
                 "hhcount": to_whole_number_str(_find_val(r_dict, ["hhcount", "hh_count"])),
                 "bldgcount": to_whole_number_str(_find_val(r_dict, ["bldgcount", "bldg_count"])),
