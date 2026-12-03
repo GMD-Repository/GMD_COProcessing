@@ -570,6 +570,7 @@ def export_matched_records_to_gpkg(
         from .database import get_default_gpkg_db_path
         gpkg_path = get_default_gpkg_db_path()
 
+    target_source_files: Set[str] = set()
     if gpkg_path and os.path.exists(gpkg_path):
         try:
             with sqlite3.connect(gpkg_path) as conn:
@@ -578,12 +579,19 @@ def export_matched_records_to_gpkg(
                 g_cols = {row[1] for row in cur.fetchall()}
 
                 fean_col = "final_ean" if "final_ean" in g_cols else ("recoded_ean" if "recoded_ean" in g_cols else "''")
-                cur.execute(f"SELECT geocode, map_uuid, region, province, city_mun, barangay, name, code, remarks, COALESCE(NULLIF(hh_count, ''), hhcount, ''), COALESCE(NULLIF(bldg_count, ''), bldgcount, ''), sy, ea_type, ean, {fean_col} FROM gpkg_records")
+                sf_col = "source_file" if "source_file" in g_cols else "''"
+                if target_pppmm:
+                    cur.execute(f"SELECT geocode, map_uuid, region, province, city_mun, barangay, name, code, remarks, COALESCE(NULLIF(hh_count, ''), hhcount, ''), COALESCE(NULLIF(bldg_count, ''), bldgcount, ''), sy, ea_type, ean, {fean_col}, {sf_col} FROM gpkg_records WHERE SUBSTR(geocode, 1, 5) = ?", (target_pppmm,))
+                else:
+                    cur.execute(f"SELECT geocode, map_uuid, region, province, city_mun, barangay, name, code, remarks, COALESCE(NULLIF(hh_count, ''), hhcount, ''), COALESCE(NULLIF(bldg_count, ''), bldgcount, ''), sy, ea_type, ean, {fean_col}, {sf_col} FROM gpkg_records")
                 for row in cur.fetchall():
                     gc = str(row[0] or "").strip()
                     m_uuid = str(row[1] or "").strip()
                     ean_val = str(row[13] or "").strip()
                     fean_val = str(row[14] or "").strip()
+                    sf_val = str(row[15] or "").strip()
+                    if sf_val:
+                        target_source_files.add(os.path.basename(sf_val).lower())
                     meta_item = {
                         "map_uuid": m_uuid,
                         "region": row[2],
@@ -622,6 +630,7 @@ def export_matched_records_to_gpkg(
     gpkg_counts_by_bgy_ean: Dict[Tuple[str, str], Tuple[Any, Any]] = {}
 
     if geometry_sources:
+        seen_src_keys: Set[str] = set()
         for s_idx, src in enumerate(geometry_sources):
             if progress_callback:
                 progress_callback(int((s_idx / max(len(geometry_sources), 1)) * 30), "Reading input geometry sources...")
@@ -629,10 +638,21 @@ def export_matched_records_to_gpkg(
             src_layers: List[QgsVectorLayer] = []
             if isinstance(src, QgsVectorLayer):
                 if src.isValid() and src.geometryType() == QgsWkbTypes.PolygonGeometry:
-                    src_layers.append(src)
+                    s_key = f"lyr:{src.id()}"
+                    if s_key not in seen_src_keys:
+                        seen_src_keys.add(s_key)
+                        src_layers.append(src)
             elif isinstance(src, str) and src.strip():
                 raw_path = src.strip()
                 base_fpath = raw_path.split("|")[0]
+                s_key = f"path:{os.path.normcase(os.path.abspath(base_fpath))}|{raw_path}"
+                if s_key in seen_src_keys:
+                    continue
+                seen_src_keys.add(s_key)
+                if target_pppmm and target_source_files:
+                    bname_low = os.path.basename(base_fpath).lower()
+                    if bname_low not in target_source_files and target_pppmm not in bname_low:
+                        continue
                 if os.path.exists(base_fpath):
                     if "|layername=" in raw_path:
                         tbl = raw_path.split("|layername=")[1].split("|")[0]
@@ -863,6 +883,7 @@ def export_matched_records_to_gpkg(
         total_polygons = len(raw_polygons)
         seen_output_uuids: Set[str] = set()
         seen_ea_geocodes: Set[str] = set()
+        used_record_ids: Set[int] = set()
         for idx, poly in enumerate(raw_polygons):
             if progress_callback and idx % 50 == 0:
                 pct = 30 + int((idx / max(total_polygons, 1)) * 65)
@@ -875,18 +896,28 @@ def export_matched_records_to_gpkg(
             p_ean = poly["ean_norm"]
             p_bgy = poly["bgy_gc"]
 
-            # Match reconciled record
+            # Match reconciled record (preferring unused records so split/delineated parts each get their own recoded EA)
+            def _pick_unused(cand_list):
+                if not cand_list:
+                    return None
+                for cand in cand_list:
+                    if id(cand) not in used_record_ids:
+                        return cand
+                return None
+
             r = None
             if p_uuid and p_uuid in records_by_uuid:
                 r = records_by_uuid[p_uuid]
-            elif p_bgy and p_ean and (p_bgy, p_ean) in records_by_bgy_ean and records_by_bgy_ean[(p_bgy, p_ean)]:
-                r = records_by_bgy_ean[(p_bgy, p_ean)][0]
-            elif p_gc and p_gc in records_by_gc and records_by_gc[p_gc]:
-                r = records_by_gc[p_gc][0]
-            elif p_ean and p_ean in records_by_ean and records_by_ean[p_ean]:
-                r = records_by_ean[p_ean][0]
+            elif p_bgy and p_ean and (p_bgy, p_ean) in records_by_bgy_ean:
+                r = _pick_unused(records_by_bgy_ean[(p_bgy, p_ean)])
+            if r is None and p_gc and p_gc in records_by_gc:
+                r = _pick_unused(records_by_gc[p_gc])
+            if r is None and not p_bgy and p_ean and p_ean in records_by_ean:
+                r = _pick_unused(records_by_ean[p_ean])
 
-            if r is None:
+            if r is not None:
+                used_record_ids.add(id(r))
+            else:
                 r = {}
 
             meta = gpkg_meta_by_uuid.get(p_uuid) or gpkg_meta.get(p_gc) or (gpkg_meta_by_bgy_ean.get((p_bgy, p_ean)) if p_bgy and p_ean else None) or {}

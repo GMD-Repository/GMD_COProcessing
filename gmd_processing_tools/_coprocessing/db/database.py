@@ -3101,6 +3101,7 @@ class POPCENDatabase:
             cur.execute("CREATE INDEX IF NOT EXISTS idx_earf_file ON earf_records(source_file);")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_earf_name ON earf_records(areaname);")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_earf_consistency ON earf_records(consistency_status);")
+            cur.execute("UPDATE earf_records SET ea_type = 'RETAINED' WHERE UPPER(TRIM(COALESCE(ea_type, ''))) = 'RESTORED PREVIOUS EA';")
             cur.execute("""
             UPDATE earf_records 
             SET source_year = CASE 
@@ -3201,6 +3202,7 @@ class POPCENDatabase:
                 if col in existing_gpkg_cols:
                     cur.execute(f"UPDATE gpkg_records SET {col} = SUBSTR({col}, 1, LENGTH({col}) - 2) WHERE {col} LIKE '%.0'")
                     cur.execute(f"UPDATE gpkg_records SET {col} = SUBSTR({col}, 1, LENGTH({col}) - 3) WHERE {col} LIKE '%.00'")
+            cur.execute("UPDATE gpkg_records SET ea_type = 'RETAINED' WHERE UPPER(TRIM(COALESCE(ea_type, ''))) = 'RESTORED PREVIOUS EA'")
             conn.commit()
 
     def _migrate_legacy_tables_if_needed(self):
@@ -3921,7 +3923,7 @@ class POPCENDatabase:
                         "new_enumeration_area_code": ne_str,
                         "household_count": _get_val(["household count (2026)", "household count", "household_count", "hh_count", "hhcount"]),
                         "building_count": _get_val(["building count (2026)", "building count", "building_count", "bldg_count", "bldgcount"]),
-                        "ea_type": _get_val(["ea type", "ea_type", "type"]),
+                        "ea_type": (lambda v: "RETAINED" if v.strip().lower() == "restored previous ea" else v)(_get_val(["ea type", "ea_type", "type"])),
                         "source_year": _get_val(["source year", "source_year", "sy", "source yr", "year"]),
                         "remarks": _get_val(["remarks", "remark", "notes"]),
                         "source_file": fname,
@@ -4602,53 +4604,83 @@ class POPCENDatabase:
             except Exception:
                 next_fid = 1
 
-        def _find_val(row_dict, candidates):
-            for c in candidates:
-                for k, v in row_dict.items():
-                    if k.strip().lower() == c.strip().lower() and pd.notna(v):
-                        val_str = str(v).strip()
-                        if val_str.lower() not in ("nan", "none", "null"):
-                            return val_str
-            return ""
+        col_lower_map = {str(c).strip().lower(): c for c in df.columns if c is not None}
 
+        def _resolve_col(candidates):
+            for c in candidates:
+                matched = col_lower_map.get(c.strip().lower())
+                if matched is not None:
+                    return matched
+            return None
+
+        col_uuid = _resolve_col(["map_uuid", "uuid"])
+        col_reg = _resolve_col(["region", "reg", "region_code", "reg_code", "r_code"])
+        col_prov = _resolve_col(["province", "prov", "prov_code", "p_code", "province_code"])
+        col_mun = _resolve_col(["city_mun", "mun", "city", "city_municipality", "mun_code", "m_code"])
+        col_brgy = _resolve_col(["barangay", "brgy", "brgy_code", "b_code"])
+        col_ean = _resolve_col(["ean", "ea", "ea_code"])
+        col_name = _resolve_col(["name", "areaname", "geographic_name", "barangay_name"])
+        col_nean = _resolve_col(["new_ean", "code", "new_ea_code", "new enumeration area code", "new_enumeration_area_code"])
+        col_hh = _resolve_col(["hh_count", "hhcount", "household_count", "household count", "number_of_households", "number of households"])
+        col_bldg = _resolve_col(["bldg_count", "bldgcount", "building_count", "building count", "number_of_buildings", "number of buildings"])
+        col_eat = _resolve_col(["ea_type", "type", "ea type"])
+        col_eacnt = _resolve_col(["eacount", "ea_count", "number_of_eas", "number of eas"])
+        col_hh2 = _resolve_col(["hhcount", "hh_count"])
+        col_bldg2 = _resolve_col(["bldgcount", "bldg_count"])
+        col_sy = _resolve_col(["sy", "source_year", "year"])
+        col_code = _resolve_col(["code", "new_ean"])
+        col_rem = _resolve_col(["remarks", "remark", "notes", "description"])
+        col_lyr = _resolve_col(["layer_source", "layer", "source"])
+        col_sf = _resolve_col(["source_file", "filename", "file"])
+        col_geom = _resolve_col(["geom_status", "geometry_status", "geometry", "geom"])
+
+        def _clean_cell(v):
+            if v is None or (isinstance(v, float) and pd.isna(v)):
+                return ""
+            s = str(v).strip()
+            return "" if s.lower() in ("nan", "none", "null") else s
+
+        import uuid as _uuid_mod
         all_records = []
-        for _, row in df.iterrows():
-            r_dict = row.to_dict()
-            gc = str(r_dict.get("geocode", "")).strip()
+        for r_dict in df.to_dict(orient="records"):
+            gc = str(r_dict.get("geocode", "") or "").strip()
             if not gc:
                 gc = build_geocode(r_dict, GPKG_EARF_FIELDS)
 
             rec_fid = next_fid
             next_fid += 1
 
-            m_uuid = _find_val(r_dict, ["map_uuid", "uuid"])
+            m_uuid = _clean_cell(r_dict.get(col_uuid)) if col_uuid else ""
             if not m_uuid:
-                import uuid
-                m_uuid = str(uuid.uuid4())
+                m_uuid = str(_uuid_mod.uuid4())
+
+            raw_ea_t = _clean_cell(r_dict.get(col_eat)) if col_eat else ""
+            if raw_ea_t.lower() == "restored previous ea":
+                raw_ea_t = "RETAINED"
 
             rec = {
                 "fid": rec_fid,
                 "map_uuid": m_uuid,
                 "geocode": gc,
-                "region": _find_val(r_dict, ["region", "reg", "region_code", "reg_code", "r_code"]),
-                "province": _find_val(r_dict, ["province", "prov", "prov_code", "p_code", "province_code"]),
-                "city_mun": _find_val(r_dict, ["city_mun", "mun", "city", "city_municipality", "mun_code", "m_code"]),
-                "barangay": _find_val(r_dict, ["barangay", "brgy", "brgy_code", "b_code"]),
-                "ean": _find_val(r_dict, ["ean", "ea", "ea_code"]),
-                "name": _find_val(r_dict, ["name", "areaname", "geographic_name", "barangay_name"]),
-                "new_ean": _find_val(r_dict, ["new_ean", "code", "new_ea_code", "new enumeration area code", "new_enumeration_area_code"]),
-                "hh_count": to_whole_number_str(_find_val(r_dict, ["hh_count", "hhcount", "household_count", "household count", "number_of_households", "number of households"])),
-                "bldg_count": to_whole_number_str(_find_val(r_dict, ["bldg_count", "bldgcount", "building_count", "building count", "number_of_buildings", "number of buildings"])),
-                "ea_type": _find_val(r_dict, ["ea_type", "type", "ea type"]),
-                "eacount": to_whole_number_str(_find_val(r_dict, ["eacount", "ea_count", "number_of_eas", "number of eas"])),
-                "hhcount": to_whole_number_str(_find_val(r_dict, ["hhcount", "hh_count"])),
-                "bldgcount": to_whole_number_str(_find_val(r_dict, ["bldgcount", "bldg_count"])),
-                "sy": to_whole_number_str(_find_val(r_dict, ["sy", "source_year", "year"])),
-                "code": to_whole_number_str(_find_val(r_dict, ["code", "new_ean"])),
-                "remarks": _find_val(r_dict, ["remarks", "remark", "notes", "description"]),
-                "layer_source": _find_val(r_dict, ["layer_source", "layer", "source"]),
-                "source_file": _find_val(r_dict, ["source_file", "filename", "file"]),
-                "geom_status": _find_val(r_dict, ["geom_status", "geometry_status", "geometry", "geom"]) or "Polygon",
+                "region": _clean_cell(r_dict.get(col_reg)) if col_reg else "",
+                "province": _clean_cell(r_dict.get(col_prov)) if col_prov else "",
+                "city_mun": _clean_cell(r_dict.get(col_mun)) if col_mun else "",
+                "barangay": _clean_cell(r_dict.get(col_brgy)) if col_brgy else "",
+                "ean": _clean_cell(r_dict.get(col_ean)) if col_ean else "",
+                "name": _clean_cell(r_dict.get(col_name)) if col_name else "",
+                "new_ean": _clean_cell(r_dict.get(col_nean)) if col_nean else "",
+                "hh_count": to_whole_number_str(_clean_cell(r_dict.get(col_hh)) if col_hh else ""),
+                "bldg_count": to_whole_number_str(_clean_cell(r_dict.get(col_bldg)) if col_bldg else ""),
+                "ea_type": raw_ea_t,
+                "eacount": to_whole_number_str(_clean_cell(r_dict.get(col_eacnt)) if col_eacnt else ""),
+                "hhcount": to_whole_number_str(_clean_cell(r_dict.get(col_hh2)) if col_hh2 else ""),
+                "bldgcount": to_whole_number_str(_clean_cell(r_dict.get(col_bldg2)) if col_bldg2 else ""),
+                "sy": to_whole_number_str(_clean_cell(r_dict.get(col_sy)) if col_sy else ""),
+                "code": to_whole_number_str(_clean_cell(r_dict.get(col_code)) if col_code else ""),
+                "remarks": _clean_cell(r_dict.get(col_rem)) if col_rem else "",
+                "layer_source": _clean_cell(r_dict.get(col_lyr)) if col_lyr else "",
+                "source_file": _clean_cell(r_dict.get(col_sf)) if col_sf else "",
+                "geom_status": (_clean_cell(r_dict.get(col_geom)) if col_geom else "") or "Polygon",
                 "consistency_status": str(r_dict.get("consistency_status") or "UNIQUE"),
                 "consistency_detail": str(r_dict.get("consistency_detail") or ""),
                 "dup_count": int(r_dict.get("dup_count", 1) or 1),
@@ -4663,6 +4695,8 @@ class POPCENDatabase:
         seen_uuids = set()
         with self._get_gpkg_connection() as conn:
             cur = conn.cursor()
+            cur.execute("PRAGMA journal_mode=WAL;")
+            cur.execute("PRAGMA synchronous=NORMAL;")
             if replace:
                 cur.execute("DELETE FROM gpkg_records")
                 conn.commit()
@@ -5873,6 +5907,23 @@ class POPCENDatabase:
         prov_name = hier.get("province", "")
         reg_name = hier.get("region", "")
         pppmm = str(city_mun_code)[:5] if len(str(city_mun_code)) >= 5 else str(city_mun_code)
+
+        # Fast-path: check cached subfolder_path in dashboard_monitoring_records before walking root_dir
+        try:
+            norm_root = os.path.normcase(os.path.abspath(root_dir))
+            with self._get_connection() as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    "SELECT subfolder_path FROM dashboard_monitoring_records WHERE (city_mun_code = ? OR pppmm = ?) AND subfolder_path IS NOT NULL AND subfolder_path != '' LIMIT 1",
+                    (pppmm, pppmm),
+                )
+                row = cur.fetchone()
+                if row and row[0]:
+                    cached_path = str(row[0]).strip()
+                    if os.path.normcase(os.path.abspath(cached_path)).startswith(norm_root) and os.path.isdir(cached_path):
+                        return cached_path
+        except Exception:
+            pass
 
         tree = self._get_root_subfolders_tree(root_dir)
         best_match = None
