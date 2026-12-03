@@ -5888,8 +5888,11 @@ class POPCENDatabase:
                     score += 20
 
             # 2. City / Municipality name match
-            if mun_name and _match_hier_names(folder_name, mun_name):
-                score += 70
+            if mun_name:
+                if _clean_hier_name(folder_name) == _clean_hier_name(mun_name):
+                    score += 120
+                elif _match_hier_names(folder_name, mun_name):
+                    score += 65
 
             # 3. Existing deliverables or files with 5-digit code prefix inside folder
             if pppmm and any(f.startswith(f"{pppmm}_") or f.startswith(f"{pppmm}.") for f in filenames):
@@ -5898,8 +5901,12 @@ class POPCENDatabase:
             if score > 0:
                 if prov_name and _match_hier_names(parent_name, prov_name):
                     score += 30
-                if reg_name and _match_hier_names(gp_name, reg_name):
-                    score += 20
+                if reg_name:
+                    top_dir = os.path.relpath(dirpath, root_dir).split(os.sep)[0]
+                    if _match_hier_names(gp_name, reg_name) or _match_hier_names(top_dir, reg_name):
+                        score += 40
+                    elif any(kw in top_dir.lower() for kw in ("region", "ncr", "car", "barmm")):
+                        score -= 40
                 if is_leaf:
                     score += 15
 
