@@ -5039,8 +5039,9 @@ class POPCENDatabase:
                 SELECT DISTINCT SUBSTR(geocode, 1, 5) 
                 FROM gpkg_records 
                 WHERE geocode IS NOT NULL 
-                  AND LENGTH(geocode) >= 5 
-                  AND SUBSTR(geocode, 4, 2) != '00'
+                  AND LENGTH(geocode) >= 8 
+                  AND SUBSTR(geocode, 1, 5) != '00000'
+                  AND NOT (SUBSTR(geocode, 4, 2) = '00' AND SUBSTR(geocode, 6, 3) = '000')
                 ORDER BY SUBSTR(geocode, 1, 5)
             """)
             codes = [str(r[0]).strip() for r in cur.fetchall() if r[0]]
@@ -5519,11 +5520,12 @@ class POPCENDatabase:
                     FROM earf_records 
                     WHERE geocode IS NOT NULL 
                       AND LENGTH(geocode) = 14 
-                      AND SUBSTR(geocode, 4, 2) != '00'
+                      AND SUBSTR(geocode, 1, 5) != '00000'
+                      AND NOT (SUBSTR(geocode, 4, 2) = '00' AND SUBSTR(geocode, 6, 3) = '000')
                 """)
                 for r in cur.fetchall():
                     c = str(r[0]).strip()
-                    if len(c) == 5 and not c.endswith("00"):
+                    if len(c) == 5 and c != "00000":
                         codes.add(c)
 
         if self.is_gpkg_populated():
@@ -5534,11 +5536,12 @@ class POPCENDatabase:
                     FROM gpkg_records 
                     WHERE geocode IS NOT NULL 
                       AND LENGTH(geocode) = 14 
-                      AND SUBSTR(geocode, 4, 2) != '00'
+                      AND SUBSTR(geocode, 1, 5) != '00000'
+                      AND NOT (SUBSTR(geocode, 4, 2) = '00' AND SUBSTR(geocode, 6, 3) = '000')
                 """)
                 for r in cur.fetchall():
                     c = str(r[0]).strip()
-                    if len(c) == 5 and not c.endswith("00"):
+                    if len(c) == 5 and c != "00000":
                         codes.add(c)
 
         if not codes:
@@ -5548,12 +5551,13 @@ class POPCENDatabase:
                     SELECT DISTINCT SUBSTR(geocode, 1, 5) 
                     FROM matched_records 
                     WHERE geocode IS NOT NULL 
-                      AND LENGTH(geocode) >= 5 
-                      AND SUBSTR(geocode, 4, 2) != '00'
+                      AND LENGTH(geocode) >= 8 
+                      AND SUBSTR(geocode, 1, 5) != '00000'
+                      AND NOT (SUBSTR(geocode, 4, 2) = '00' AND SUBSTR(geocode, 6, 3) = '000')
                 """)
                 for r in cur.fetchall():
                     c = str(r[0]).strip()
-                    if len(c) == 5 and not c.endswith("00"):
+                    if len(c) == 5 and c != "00000":
                         codes.add(c)
 
         if not codes:
@@ -5628,12 +5632,13 @@ class POPCENDatabase:
                 SELECT DISTINCT SUBSTR(geocode, 1, 5) 
                 FROM matched_records 
                 WHERE geocode IS NOT NULL 
-                  AND LENGTH(geocode) >= 5 
-                  AND SUBSTR(geocode, 4, 2) != '00'
+                  AND LENGTH(geocode) >= 8 
+                  AND SUBSTR(geocode, 1, 5) != '00000'
+                  AND NOT (SUBSTR(geocode, 4, 2) = '00' AND SUBSTR(geocode, 6, 3) = '000')
             """)
             for r in cur.fetchall():
                 c = str(r[0]).strip()
-                if len(c) == 5 and not c.endswith("00"):
+                if len(c) == 5 and c != "00000":
                     codes.add(c)
 
         if not codes:
@@ -5883,8 +5888,11 @@ class POPCENDatabase:
                     score += 20
 
             # 2. City / Municipality name match
-            if mun_name and _match_hier_names(folder_name, mun_name):
-                score += 70
+            if mun_name:
+                if _clean_hier_name(folder_name) == _clean_hier_name(mun_name):
+                    score += 120
+                elif _match_hier_names(folder_name, mun_name):
+                    score += 65
 
             # 3. Existing deliverables or files with 5-digit code prefix inside folder
             if pppmm and any(f.startswith(f"{pppmm}_") or f.startswith(f"{pppmm}.") for f in filenames):
@@ -5893,8 +5901,12 @@ class POPCENDatabase:
             if score > 0:
                 if prov_name and _match_hier_names(parent_name, prov_name):
                     score += 30
-                if reg_name and _match_hier_names(gp_name, reg_name):
-                    score += 20
+                if reg_name:
+                    top_dir = os.path.relpath(dirpath, root_dir).split(os.sep)[0]
+                    if _match_hier_names(gp_name, reg_name) or _match_hier_names(top_dir, reg_name):
+                        score += 40
+                    elif any(kw in top_dir.lower() for kw in ("region", "ncr", "car", "barmm")):
+                        score -= 40
                 if is_leaf:
                     score += 15
 
