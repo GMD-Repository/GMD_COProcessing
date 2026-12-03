@@ -1860,6 +1860,7 @@ class DeliverablesExportWorker(QThread):
                             status=status,
                             ea_lifecycle=ea_lifecycle,
                             city_mun=c_code,
+                            out_gpkg_path=out_gpkg if (exp_gpkg and os.path.exists(out_gpkg)) else None,
                         )
 
                     if self._is_cancelled:
@@ -1878,6 +1879,7 @@ class DeliverablesExportWorker(QThread):
                             status=status,
                             ea_lifecycle=ea_lifecycle,
                             city_mun=c_code,
+                            out_gpkg_path=out_gpkg if (exp_gpkg and os.path.exists(out_gpkg)) else None,
                         )
 
                     if self._is_cancelled:

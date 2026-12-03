@@ -1532,7 +1532,7 @@ def export_matched_to_excel(
                 rem_str = "" if is_pcd else str(r.get("remarks") or r.get("earf_remarks") or "").strip()
 
                 is_merged = (ea_t == "MERGED")
-                is_absorbed = (id(r) in absorbed_set)
+                is_absorbed = (id(r) in absorbed_set) and not r.get("from_exported_gpkg")
 
                 if is_pcd:
                     if is_absorbed:
@@ -6161,6 +6161,27 @@ class POPCENDatabase:
         return kpis
 
 
+    def _resolve_gpkg_for_excel_export(self, out_excel: str, out_gpkg_path: Optional[str] = None) -> Optional[str]:
+        """Finds the exported final GeoPackage path matching out_excel if available."""
+        if out_gpkg_path and os.path.exists(out_gpkg_path):
+            return out_gpkg_path
+        if out_excel:
+            parent_dir = os.path.dirname(out_excel)
+            if parent_dir and os.path.exists(parent_dir):
+                base_excel = os.path.basename(out_excel)
+                pppmm = base_excel.split("_")[0] if "_" in base_excel else ""
+                candidates = []
+                if pppmm:
+                    candidates.extend([
+                        os.path.join(parent_dir, f"{pppmm}_ea2026.gpkg"),
+                        os.path.join(parent_dir, f"{pppmm}_earf2026.gpkg"),
+                        os.path.join(parent_dir, f"{pppmm}_final_data.gpkg"),
+                    ])
+                for cand in candidates:
+                    if os.path.exists(cand):
+                        return cand
+        return None
+
     def export_filtered_matched_to_mis_excel(
         self,
         out_excel: str,
@@ -6169,17 +6190,27 @@ class POPCENDatabase:
         ea_lifecycle: Optional[str] = None,
         discrepancy_only: bool = False,
         city_mun: Optional[str] = None,
+        out_gpkg_path: Optional[str] = None,
     ):
         """Exports filtered matched records to official PSA MIS format Excel (.xlsx)."""
-        rows, _ = self.query_matched_records(
-            search=search,
-            status=status,
-            ea_lifecycle=ea_lifecycle,
-            discrepancy_only=discrepancy_only,
-            city_mun=city_mun,
-            limit=1000000,
-            offset=0,
-        )
+        target_gpkg = self._resolve_gpkg_for_excel_export(out_excel, out_gpkg_path)
+        rows = []
+        if target_gpkg:
+            try:
+                rows = self.load_records_from_exported_gpkg(target_gpkg, city_mun=city_mun)
+            except Exception:
+                rows = []
+
+        if not rows:
+            rows, _ = self.query_matched_records(
+                search=search,
+                status=status,
+                ea_lifecycle=ea_lifecycle,
+                discrepancy_only=discrepancy_only,
+                city_mun=city_mun,
+                limit=1000000,
+                offset=0,
+            )
         if not rows:
             return
 
@@ -6196,21 +6227,33 @@ class POPCENDatabase:
         ea_lifecycle: Optional[str] = None,
         discrepancy_only: bool = False,
         city_mun: Optional[str] = None,
+        out_gpkg_path: Optional[str] = None,
     ):
         """Streams filtered matched records to CSV or formatted Excel (.xlsx)."""
-        rows, _ = self.query_matched_records(
-            search=search,
-            status=status,
-            ea_lifecycle=ea_lifecycle,
-            discrepancy_only=discrepancy_only,
-            city_mun=city_mun,
-            limit=1000000,
-            offset=0,
-        )
+        is_xlsx = str(out_csv).lower().endswith(".xlsx")
+        rows = []
+        if is_xlsx:
+            target_gpkg = self._resolve_gpkg_for_excel_export(out_csv, out_gpkg_path)
+            if target_gpkg:
+                try:
+                    rows = self.load_records_from_exported_gpkg(target_gpkg, city_mun=city_mun)
+                except Exception:
+                    rows = []
+
+        if not rows:
+            rows, _ = self.query_matched_records(
+                search=search,
+                status=status,
+                ea_lifecycle=ea_lifecycle,
+                discrepancy_only=discrepancy_only,
+                city_mun=city_mun,
+                limit=1000000,
+                offset=0,
+            )
         if not rows:
             return
 
-        if str(out_csv).lower().endswith(".xlsx"):
+        if is_xlsx:
             meta = None
             if city_mun and city_mun not in ("All Records", "All City/Mun", "All Uploaded City/Mun", ""):
                 meta = self.get_citymun_hierarchy(city_mun)
