@@ -631,6 +631,7 @@ def export_matched_records_to_gpkg(
 
     if geometry_sources:
         seen_src_keys: Set[str] = set()
+        num_loaded_sources = 0
         for s_idx, src in enumerate(geometry_sources):
             if progress_callback:
                 progress_callback(int((s_idx / max(len(geometry_sources), 1)) * 30), "Reading input geometry sources...")
@@ -681,6 +682,7 @@ def export_matched_records_to_gpkg(
                 target_crs = src_layers[0].crs()
 
             for lyr in src_layers:
+                num_loaded_sources += 1
                 reproject = lyr.crs().isValid() and lyr.crs() != target_crs
                 transform = None
                 if reproject:
@@ -970,9 +972,28 @@ def export_matched_records_to_gpkg(
                 continue
             ea_gc = f"{bgy_gc}{gpkg_ean}" if (bgy_gc and gpkg_ean) else p_gc
 
-            if ea_gc:
-                if ea_gc in seen_ea_geocodes:
+            if ea_gc and ea_gc in seen_ea_geocodes:
+                alt_ean = to_whole_number_str(poly.get("computed_final_ean") or "").replace(".0", "").strip()
+                if alt_ean.isdigit() and len(alt_ean) < 6:
+                    alt_ean = alt_ean.zfill(6)
+                if alt_ean and bgy_gc:
+                    alt_gc = f"{bgy_gc}{alt_ean}"
+                    if alt_gc not in seen_ea_geocodes:
+                        gpkg_ean = alt_ean
+                        ea_gc = alt_gc
+
+            if ea_gc and ea_gc in seen_ea_geocodes:
+                if bgy_gc and num_loaded_sources <= 1:
+                    # Never delete a physical polygon from a single input GPKG due to recoding collision
+                    k = 1
+                    while f"{bgy_gc}{k:03d}000" in seen_ea_geocodes:
+                        k += 1
+                    gpkg_ean = f"{k:03d}000"
+                    ea_gc = f"{bgy_gc}{gpkg_ean}"
+                else:
                     continue
+
+            if ea_gc:
                 seen_ea_geocodes.add(ea_gc)
 
             r_code = to_whole_number_str(attrs.get("region_code") or r.get("region_code") or "").replace(".0", "").strip()
