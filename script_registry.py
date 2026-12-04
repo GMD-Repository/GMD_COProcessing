@@ -98,9 +98,14 @@ def _read_metadata(path):
 
 def discover_scripts():
     """All scripts (files not starting with '_'), sorted by group then name."""
-    os.makedirs(SCRIPTS_DIR, exist_ok=True)
+    # The folder disappears while QGIS upgrades or uninstalls the plugin. Don't recreate it
+    # here: that fails mid-delete, or leaves a stray folder behind.
+    try:
+        file_names = os.listdir(SCRIPTS_DIR)
+    except OSError:
+        return []
     scripts = []
-    for file_name in os.listdir(SCRIPTS_DIR):
+    for file_name in file_names:
         if not file_name.endswith(".py") or file_name.startswith("_"):
             continue
         path = os.path.join(SCRIPTS_DIR, file_name)
