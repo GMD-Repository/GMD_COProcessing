@@ -17,6 +17,7 @@ to your data (the rules, thresholds and matching keys it uses).
 | [MBI Coverage Selector](tools/mbi_coverage_selector.md) | `mbi_coverage_selector.py` | Counter-checks the remaining MBIs, chooses the covering barangay, then the covering EA, and writes the coverage status |
 | [EA Attribute Validator](tools/ea_attribute_validator.md) | `ea_attribute_validator.py` | Checks the attribute fields of loaded EA layers against the correct EA fields and lists the inconsistent fields in a scratch layer |
 | [EARF Post-Processing](tools/earf_post_processing.md) | `earf_post_processing.py` | Matches POPCEN, Preliminary EARF and EA GeoPackages on geocode and exports the final deliverables |
+| [EARF Post-Processing (v2)](tools/earf_post_processing_v2.md) | `earf_post_processing_v2.py` | Same matching and deliverables as EARF Post-Processing, without a database (sources read from the files / layers into memory), in the house window layout |
 | [\[TEST\] EARF Inconsistency Checks](tools/test_earf_inconsistency.md) | `test_earf_inconsistency.py` | **Test.** Checks the EA GeoPackage and Preliminary EARF (against the 2024 household worksheet), fixes what the Recommended Actions allow (GeoPackage edit session, EARF `_fixed` copy) and writes the two List of Inconsistencies workbooks |
 
 ## Recommended order for MBIs
