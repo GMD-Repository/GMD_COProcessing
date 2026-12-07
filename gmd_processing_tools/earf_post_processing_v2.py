@@ -201,7 +201,7 @@ HELP_HTML = f"""
     <li>Under <b>2024 POPCEN</b>, click <b>Load Files…</b> (Excel / CSV) or <b>Load Folder…</b>.</li>
     <li>Under <b>Preliminary EARF</b>, load the EARF Excel files or their folder.</li>
     <li>Under <b>EA GeoPackages</b>, tick the EA layers loaded in QGIS and click <b>Load Ticked Layers</b>,
-        or load GeoPackage files / a folder.</li>
+        or load GeoPackage files / a folder. A layer or file already loaded is skipped.</li>
     <li>Click <b>Match Sources</b>. Every geocode found in any source is listed with its status.</li>
     <li>Pick a <b>City/Mun</b> and review the list (search, <b>Show</b>, <b>EA Type</b>, <b>Flags</b>).</li>
     <li>Set the <b>Export root</b>, tick the deliverables and click <b>Export Deliverables</b>. With
@@ -224,8 +224,13 @@ HELP_HTML = f"""
 
   {_H3}How matching works</h3>
   <ul style="margin-top:0;">
-    <li>The key is the 14-digit <b>geocode</b>: province + city/mun + barangay + EA number. GeoPackage rows use
-        <code>bgy_geocode</code> + <code>ean</code>; a split EA keeps its base EA geocode.</li>
+    <li>The key is the 14-digit <b>geocode</b>: province + city/mun + barangay + EA number. For each EA polygon
+        it is worked out from whatever code fields the layer has, in this order: <code>geocode</code> /
+        <code>ea_geocode</code> / <code>psgc_ea</code>, then <code>bgy_geocode</code> + <code>ean</code>, then the
+        province, city/mun and barangay codes + <code>ean</code>. A 16-digit code with the region in front loses
+        the 2 region digits. The City/Mun is the first 5 digits, never taken from the file name. Codes the layer
+        lacks (for example no <code>city_mun</code> column) are filled in from the geocode. A split EA keeps its
+        base EA geocode.</li>
     <li>POPCEN is read only for the City/Municipalities found in the EARF or GeoPackage data. An EA missing in
         POPCEN takes its codes and names from its POPCEN barangay row.</li>
     <li>A geocode with several EARF / GeoPackage rows (a delineated EA) gives one row each, paired by new EA code.</li>
@@ -255,7 +260,17 @@ HELP_HTML = f"""
   <ul style="margin-top:0;">
     <li><b>Subfolder not found:</b> the export root needs a folder for the City/Municipality
         (Region / Province / City-Mun); create it or pick another root.</li>
-    <li><b>Layer greyed out in the EA list:</b> it lacks the required GeoPackage fields.</li>
+    <li><b>Layer greyed out in the EA list:</b> it has no EA number field (a barangay or other layer), or no
+        geocode can be worked out from its fields; hover over it to see why. Other columns are not required.</li>
+    <li><b>Feature count of &lt;pppmm&gt;_ea2026.gpkg:</b> it holds exactly the EA polygons of the City/Mun in
+        the loaded EA layers, each found from its own codes. An EA in two loaded files (same geocode and same
+        shape) is written once, and polygons without a geocode are skipped; the Log gives these counts. If the
+        written GeoPackage has more features than that, it is removed and reported, so extra features are never
+        delivered.</li>
+    <li><b>"NOT exported: no EA polygons":</b> no loaded EA layer has polygons of that City/Mun; nothing is
+        written for it (no empty GeoPackage).</li>
+    <li><b>Export refused, GeoPackage open in QGIS:</b> remove the old &lt;pppmm&gt;_ea2026.gpkg from the
+        project before exporting it again.</li>
     <li><b>Many "POPCEN only" rows:</b> the EARF or GeoPackage of that barangay is not loaded yet.</li>
   </ul>
 </div>
@@ -614,7 +629,7 @@ def read_earf_file(path):
 
 
 def gpkg_rows_from_frame(df, taken_uuids):
-    """EA GeoPackage rows from load_gpkg_data() output, mapped like the original's GeoPackage import.
+    """EA GeoPackage rows from read_ea_frame() output, mapped like the original's GeoPackage import.
 
     A missing or repeated map_uuid gets a new one (taken_uuids is updated), as in the original.
     """
@@ -627,8 +642,9 @@ def gpkg_rows_from_frame(df, taken_uuids):
     c = {
         "map_uuid": col("map_uuid", "uuid"), "region": col("region", "reg", "region_code", "reg_code", "r_code"),
         "province": col("province", "prov", "prov_code", "p_code", "province_code"),
-        "city_mun": col("city_mun", "mun", "city", "city_municipality", "mun_code", "m_code"),
-        "barangay": col("barangay", "brgy", "brgy_code", "b_code"), "ean": col("ean", "ea", "ea_code"),
+        "city_mun": col("city_mun", "mun", "city", "city_municipality", "city_mun_code", "mun_code", "m_code"),
+        "barangay": col("barangay", "brgy", "barangay_code", "brgy_code", "b_code"),
+        "ean": col("ean", "ea", "ea_code"),
         "name": col("name", "areaname", "geographic_name", "barangay_name"),
         "new_ean": col("new_ean", "code", "new_ea_code", "new enumeration area code", "new_enumeration_area_code"),
         "hh_count": col("hh_count", "hhcount", "household_count", "household count", "number_of_households",
@@ -649,7 +665,14 @@ def gpkg_rows_from_frame(df, taken_uuids):
         rec = {k: (_cell(raw.get(src)) if src else "") for k, src in c.items()}
         for k in whole:
             rec[k] = to_whole_number_str(rec[k])
-        rec["geocode"] = _cell(raw.get("geocode")) or build_geocode(raw, GPKG_EARF_FIELDS)
+        # same rule as the GeoPackage deliverable (region-prefixed / ea_geocode / bgy_geocode + ean handled)
+        rec["geocode"] = polygon_geocode(raw) or _cell(raw.get("geocode")) or build_geocode(raw, GPKG_EARF_FIELDS)
+        gc = rec["geocode"]
+        if len(gc) == 14 and gc.isdigit():
+            # codes not in the layer (or under another name) are taken from the geocode itself
+            for k, part in (("province", gc[:3]), ("city_mun", gc[3:5]), ("barangay", gc[5:8]), ("ean", gc[8:])):
+                if not rec[k]:
+                    rec[k] = part
         if rec["ea_type"].lower() == "restored previous ea":
             rec["ea_type"] = "RETAINED"
         rec["geom_status"] = rec["geom_status"] or "Polygon"
@@ -675,6 +698,10 @@ class MemoryStore(POPCENDatabase):
     def __init__(self):  # noqa: D107 - deliberately no database set-up
         self.popcen, self.earf, self.gpkg, self.matched = [], [], [], []
         self.qa_results = {}
+        # Geometry for the GeoPackage deliverable: ONLY the EA sources loaded in the EA GeoPackages box
+        # (file paths / layer URIs, or a layer object for memory / scratch layers). The writer exports every
+        # polygon of these sources in the City/Mun, so nothing else may be in this list.
+        self.geom_sources = []
         self.popcen_db_path = self.db_path = self.earf_db_path = self.gpkg_db_path = ""
 
     def lookups(self):
@@ -906,6 +933,223 @@ class MemoryStore(POPCENDatabase):
                                                                    "issues_by_rule": out.get("issues_by_rule", {})})
 
 
+def layer_geometry_source(lyr):
+    """What to give the GeoPackage writer for one ticked EA layer.
+
+    A layer stored in a file becomes its URI with an explicit '|layername=' (so only that table is read,
+    and a layer filter / subset string is kept). Any other layer (memory, scratch) is passed as the layer.
+    """
+    src = lyr.source()
+    base = src.split("|")[0]
+    if lyr.providerType() != "ogr" or not os.path.exists(base):
+        return lyr
+    if "|layername=" not in src:
+        try:
+            from qgis.core import QgsProviderRegistry
+            table = QgsProviderRegistry.instance().decodeUri("ogr", src).get("layerName")
+        except Exception:  # noqa: BLE001
+            table = None
+        if table:
+            rest = src[len(base):]
+            src = f"{base}|layername={table}{rest}"
+    return src
+
+
+def norm_geocode(value):
+    """14-digit EA geocode from a stored value: digits only; a 16-digit code with the region in front
+    (e.g. 0600604015001000) loses the 2 region digits."""
+    s = str(value if value is not None else "").strip()
+    if s.endswith(".0"):
+        s = s[:-2]
+    s = re.sub(r"\D", "", s)
+    return s[2:] if len(s) == 16 else s
+
+
+def polygon_geocode(attrs):
+    """The 14-digit geocode of one EA polygon, found from whatever code fields it has."""
+    lower = {str(k).strip().lower(): v for k, v in attrs.items() if k is not None}
+    for key in ("geocode", "ea_geocode", "psgc_ea"):
+        gc = norm_geocode(lower.get(key))
+        if len(gc) == 14:
+            return gc
+    bgy = norm_geocode(lower.get("bgy_geocode"))
+    bgy = bgy[2:] if len(bgy) == 10 else bgy  # region-prefixed barangay code
+    ean = next((v for v in (lower.get("ean"), lower.get("ea")) if v is not None and str(v).strip()
+                and str(v) != "NULL"), "")
+    ean = re.sub(r"\D", "", str(ean)[:-2] if str(ean).endswith(".0") else str(ean))
+    if len(bgy) == 8 and ean:
+        return bgy + ean.zfill(6)
+    gc = norm_geocode(build_geocode(attrs, GPKG_EARF_FIELDS))
+    return gc if len(gc) >= 8 else ""
+
+
+def city_polygons(sources, code, step=print):
+    """One memory layer with exactly the EA polygons of City/Mun `code` in the loaded EA sources.
+
+    Each polygon's City/Mun comes from its own codes (polygon_geocode), never from the file name.
+    Polygons of other City/Muns and polygons with no usable geocode are left out (the latter are counted
+    and logged). An exact duplicate (same geocode and same geometry, e.g. the same EA in two loaded
+    files) is kept once. The 'geocode' field of the result is the 14-digit code, so the GeoPackage
+    writer reads the right City/Mun. Returns (layer, stats).
+    """
+    from qgis.core import (QgsCoordinateTransform, QgsCoordinateTransformContext, QgsFeature, QgsField,
+                           QgsProject, QgsVectorLayer)
+    from qgis.PyQt.QtCore import QVariant
+
+    layers = [lyr for src in sources for lyr in ea_source_layers(src)]
+    crs = layers[0].crs() if layers else None
+
+    names = []
+    for lyr in layers:
+        for f in lyr.fields():
+            n = f.name()
+            if n.lower() not in ("fid", "geocode") and n not in names:
+                names.append(n)
+    out = QgsVectorLayer(f"MultiPolygon?crs={crs.authid() if crs else 'EPSG:4326'}", f"ea_{code}", "memory")
+    if crs is not None and crs.isValid():
+        out.setCrs(crs)
+    prov = out.dataProvider()
+    prov.addAttributes([QgsField("geocode", QVariant.String)] + [QgsField(n, QVariant.String) for n in names])
+    out.updateFields()
+
+    stats = {"kept": 0, "duplicates": 0, "no_geocode": 0, "same_shape": 0}
+    seen, shapes, feats = set(), {}, []
+    ctx = QgsProject.instance().transformContext() or QgsCoordinateTransformContext()
+    for lyr in layers:
+        tr = QgsCoordinateTransform(lyr.crs(), crs, ctx) if crs and lyr.crs() != crs else None
+        fnames = [f.name() for f in lyr.fields()]
+        for feat in lyr.getFeatures():
+            if not feat.hasGeometry() or feat.geometry().isEmpty():
+                continue
+            attrs = {n: feat[n] for n in fnames}
+            gc = polygon_geocode(attrs)
+            if not gc:
+                stats["no_geocode"] += 1
+                continue
+            if gc[:5] != code:
+                continue
+            geom = feat.geometry()
+            if tr is not None:
+                geom.transform(tr)
+            geom.convertToMultiType()
+            shape = geom.asWkb().data() if hasattr(geom.asWkb(), "data") else bytes(geom.asWkb())
+            if (gc, shape) in seen:
+                stats["duplicates"] += 1
+                continue
+            seen.add((gc, shape))
+            if shape in shapes and shapes[shape] != gc:
+                stats["same_shape"] += 1
+                step(f"    note: EA {gc} has the same shape as EA {shapes[shape]} (both kept)")
+            shapes.setdefault(shape, gc)
+            f = QgsFeature(out.fields())
+            f.setGeometry(geom)
+            f.setAttributes([gc] + [None if attrs.get(n) is None or str(attrs.get(n)) == "NULL"
+                                    else str(attrs.get(n)) for n in names])
+            feats.append(f)
+    prov.addFeatures(feats)
+    stats["kept"] = len(feats)
+    return out, stats
+
+
+def ea_source_layers(source):
+    """Polygon layers of an EA source: a layer object, a project layer id, a 'file|layername=' URI or a file
+    (every polygon table in it)."""
+    from qgis.core import QgsProject, QgsVectorLayer, QgsWkbTypes
+    from _coprocessing.db.database import get_gpkg_polygon_layer_info
+    if not isinstance(source, str):
+        layers = [source]
+    elif QgsProject.instance().mapLayer(source) is not None:
+        layers = [QgsProject.instance().mapLayer(source)]
+    elif "|layername=" in source:
+        layers = [QgsVectorLayer(source, os.path.basename(source.split("|")[0]), "ogr")]
+    else:
+        try:
+            _, tables, _ = get_gpkg_polygon_layer_info(source)
+        except Exception:  # noqa: BLE001
+            tables = []
+        base = os.path.splitext(os.path.basename(source))[0]
+        layers = [QgsVectorLayer(f"{source}|layername={t}" if t else source, f"{base} - {t}" if t else base, "ogr")
+                  for t in (tables or [None])]
+    return [lyr for lyr in layers if isinstance(lyr, QgsVectorLayer) and lyr.isValid()
+            and lyr.geometryType() == QgsWkbTypes.PolygonGeometry]
+
+
+def ea_layer_check(lyr, sample=200):
+    """(ok, reason): an EA layer is usable when its polygons' geocodes can be worked out from any of their code
+    fields (geocode, ea_geocode, bgy_geocode + ean, or province / city-mun / barangay codes + ean). Name columns
+    such as city_mun are not required."""
+    from qgis.core import QgsFeatureRequest
+    names = [f.name() for f in lyr.fields()]
+    if not {n.lower() for n in names} & {"ean", "ea", "ea_code", "ea_geocode", "psgc_ea", "new_ean"}:
+        return False, "no EA number field (ean / ea / ea_geocode / new_ean): a barangay or other layer"
+    seen = 0
+    for feat in lyr.getFeatures(QgsFeatureRequest().setLimit(sample)):
+        seen += 1
+        if len(polygon_geocode({n: feat[n] for n in names})) >= 8:
+            return True, ""
+    if not seen:
+        return False, "no features"
+    return False, ("no EA geocode found: needs geocode / ea_geocode, or bgy_geocode + ean, or province, "
+                   "city-mun and barangay codes + ean")
+
+
+def read_ea_frame(source):
+    """(DataFrame, skipped): the EA polygons of a source, one row per polygon with its fields, 'geocode' worked
+    out by polygon_geocode and the source name. Polygons whose geocode cannot be worked out are counted in
+    `skipped` and left out. Unlike the original's load_gpkg_data, no fixed set of columns is required."""
+    rows, skipped = [], 0
+    for lyr in ea_source_layers(source):
+        names = [f.name() for f in lyr.fields()]
+        src_name = os.path.basename(lyr.source().split("|")[0]) if lyr.providerType() == "ogr" else lyr.name()
+        for feat in lyr.getFeatures():
+            if not feat.hasGeometry() or feat.geometry().isEmpty():
+                continue
+            attrs = {n: feat[n] for n in names}
+            gc = polygon_geocode(attrs)
+            if len(gc) < 8:
+                skipped += 1
+                continue
+            row = {n: (None if v is None or str(v) == "NULL" else v) for n, v in attrs.items()}
+            row["geocode"] = gc
+            row["layer_source"] = lyr.name()
+            row["source_file"] = src_name
+            row["geom_status"] = geom_label(feat)
+            rows.append(row)
+    return pd.DataFrame(rows), skipped
+
+
+def geom_label(feat):
+    from qgis.core import QgsWkbTypes
+    try:
+        return QgsWkbTypes.displayString(feat.geometry().wkbType())
+    except Exception:  # noqa: BLE001
+        return "Polygon"
+
+
+def gpkg_feature_count(path):
+    """Features in the (single) layer of a written GeoPackage, or -1 if it cannot be opened."""
+    from qgis.core import QgsVectorLayer
+    lyr = QgsVectorLayer(path, "check", "ogr")
+    return lyr.featureCount() if lyr.isValid() else -1
+
+
+def source_key(src):
+    """Identity of an EA source: (file, table), table '*' for a whole file; ('layer', id) for a memory layer."""
+    if isinstance(src, str):
+        base, _, rest = src.partition("|")
+        m = re.search(r"layername=([^|]+)", rest)
+        return (os.path.normcase(os.path.abspath(base)), m.group(1) if m else "*")
+    try:
+        return ("layer", src.id())
+    except Exception:  # noqa: BLE001
+        return ("obj", id(src))
+
+
+def same_source(a, b):
+    """True when two source keys read the same polygons (same file and table, or the whole file)."""
+    return a[0] == b[0] and (a[1] == b[1] or "*" in (a[1], b[1]))
+
+
 def clean_name(name, fallback="ea2026"):
     s = re.sub(r"\s*\([^)]*\)", "", name or "")
     return re.sub(r"[^a-zA-Z0-9]+", "_", s).strip("_").lower() or fallback
@@ -1074,7 +1318,7 @@ def make_dialog_class():
             box, lay = group("EA GeoPackages")
             row = QtWidgets.QHBoxLayout()
             all_btn, none_btn = button("Select All", 24), button("Clear", 24)
-            all_btn.setToolTip("Tick every EA layer that has the required GeoPackage fields.")
+            all_btn.setToolTip("Tick every EA layer whose geocodes can be worked out (greyed layers are left out).")
             none_btn.setToolTip("Untick every layer.")
             all_btn.clicked.connect(lambda: self.tick_layers(True))
             none_btn.clicked.connect(lambda: self.tick_layers(False))
@@ -1433,7 +1677,6 @@ def make_dialog_class():
                           "ok" if n else "error")
 
         def fill_layers(self, *_args):
-            from _coprocessing.db.database import validate_gpkg_columns
             ticked = {self.layer_list.item(i).data(LAYER_ID_ROLE) for i in range(self.layer_list.count())
                       if self.layer_list.item(i).checkState() == Qt.Checked}
             layers = [lyr for lyr in QgsProject.instance().mapLayers().values()
@@ -1443,16 +1686,16 @@ def make_dialog_class():
             self.layer_list.clear()
             for lyr in layers:
                 try:
-                    ok, missing, _ = validate_gpkg_columns(lyr)
-                except Exception:  # noqa: BLE001
-                    ok, missing = False, []
+                    ok, why = ea_layer_check(lyr)
+                except Exception as err:  # noqa: BLE001
+                    ok, why = False, str(err)
                 item = QtWidgets.QListWidgetItem(lyr.name())
                 item.setData(LAYER_ID_ROLE, lyr.id())
                 item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable if ok else Qt.NoItemFlags)
                 item.setCheckState(Qt.Checked if ok and lyr.id() in ticked else Qt.Unchecked)
                 if not ok:
                     item.setForeground(QBrush(QColor("#9e9e9e")))
-                    item.setToolTip("Not an EA GeoPackage layer. Missing: " + ", ".join(missing or ["fields"]))
+                    item.setToolTip("Not an EA layer: " + why)
                 self.layer_list.addItem(item)
             self.layer_list.blockSignals(False)
 
@@ -1462,11 +1705,24 @@ def make_dialog_class():
                 if item.flags() & Qt.ItemIsEnabled:
                     item.setCheckState(Qt.Checked if on else Qt.Unchecked)
 
-        def _keep(self, kind, rows, what):
-            """Put loaded rows into the in-memory source (replacing it or adding to it)."""
-            if not self.replace_chk.isChecked():
+        def _keep(self, kind, rows, what, sources=()):
+            """Put loaded rows into the in-memory source (replacing it or adding to it).
+
+            sources: the EA files / layers the GeoPackage rows came from (geometry for the deliverable).
+            """
+            replace = self.replace_chk.isChecked()
+            if not replace:
                 rows = getattr(self.db, kind) + rows
             setattr(self.db, kind, rows)
+            if kind == "gpkg":
+                merged = [] if replace else list(self.db.geom_sources)
+                keys = [source_key(s) for s in merged]
+                for s in sources:
+                    if not any(same_source(source_key(s), k) for k in keys):
+                        keys.append(source_key(s))
+                        merged.append(s)
+                self.db.geom_sources = merged
+                self.log(f"EA geometry sources: {len(merged)} (only these are written to <pppmm>_ea2026.gpkg).")
             self.log(f"{what}: {len(rows):,} record(s) loaded.")
             if self.db.matched:
                 self.log("Sources changed: click Match Sources again to update the list.")
@@ -1475,26 +1731,40 @@ def make_dialog_class():
         def _read_job(self, kind, files):
             """Worker job reading POPCEN / EARF Excel files or GeoPackage files into rows."""
             taken = set() if self.replace_chk.isChecked() else {r["map_uuid"] for r in self.db.gpkg}
+            loaded = [] if self.replace_chk.isChecked() else [source_key(s) for s in self.db.geom_sources]
 
             def job(step, prog, stop):
-                from _coprocessing.ui.dialog import load_gpkg_data
                 rows = []
+                self._loaded_files = []
                 for i, path in enumerate(files):
                     if stop():
                         return None
                     prog(int(100 * i / len(files)))
+                    if kind == "gpkg":
+                        k = source_key(path)
+                        if any(same_source(k, o) for o in loaded):
+                            # the same EA file twice would double its EAs in every deliverable
+                            step(f"  {os.path.basename(path)}: already loaded, skipped")
+                            continue
+                        loaded.append(k)
                     try:
                         if kind == "popcen":
                             got = read_popcen_file(path)
                         elif kind == "earf":
                             got = read_earf_file(path)
                         else:
-                            got = gpkg_rows_from_frame(load_gpkg_data(path), taken)
+                            frame, skipped = read_ea_frame(path)
+                            got = gpkg_rows_from_frame(frame, taken)
+                            if skipped:
+                                step(f"  {os.path.basename(path)}: {skipped:,} polygon(s) without a usable "
+                                     f"geocode skipped")
                     except Exception as err:  # noqa: BLE001 - one bad file must not stop the rest
                         step(f"  Skipped {os.path.basename(path)}: {err}")
                         continue
                     step(f"  {os.path.basename(path)}: {len(got):,} row(s)")
                     rows += got
+                    if got:
+                        self._loaded_files.append(os.path.normpath(path))
                 prog(100)
                 return rows
             return job
@@ -1504,7 +1774,8 @@ def make_dialog_class():
                 QtWidgets.QMessageBox.information(self, DIALOG_TITLE, "No matching files found.")
                 return
             self.start(title, self._read_job(kind, files),
-                       lambda rows: None if rows is None else self._keep(kind, rows, title))
+                       lambda rows: None if rows is None else self._keep(
+                           kind, rows, title, list(getattr(self, "_loaded_files", []))))
 
         def import_files(self, kind):
             spec = {"popcen": ("Load 2024 POPCEN files", "Excel / CSV (*.xlsx *.xls *.csv)"),
@@ -1525,7 +1796,6 @@ def make_dialog_class():
             self._load(kind, finder(folder, recursive=True), title)
 
         def import_layers(self):
-            from _coprocessing.ui.dialog import load_gpkg_data
             ids = [self.layer_list.item(i).data(LAYER_ID_ROLE) for i in range(self.layer_list.count())
                    if self.layer_list.item(i).checkState() == Qt.Checked]
             if not ids:
@@ -1533,15 +1803,41 @@ def make_dialog_class():
                 return
             # Project layers are read on the GUI thread.
             QtWidgets.QApplication.setOverrideCursor(Qt.WaitCursor)
+            rows, sources = [], []
             try:
                 taken = set() if self.replace_chk.isChecked() else {r["map_uuid"] for r in self.db.gpkg}
-                rows = gpkg_rows_from_frame(load_gpkg_data(";".join(ids)), taken)
+                loaded = [] if self.replace_chk.isChecked() else [source_key(s) for s in self.db.geom_sources]
+                for lid in ids:
+                    lyr = QgsProject.instance().mapLayer(lid)
+                    if lyr is None:
+                        continue
+                    src = layer_geometry_source(lyr)
+                    if any(same_source(source_key(src), o) for o in loaded):
+                        # the same EA file / table twice would double its EAs in every deliverable
+                        self.log(f"  {lyr.name()}: same data as a layer already loaded, skipped")
+                        continue
+                    loaded.append(source_key(src))
+                    frame, skipped = read_ea_frame(lyr)
+                    got = gpkg_rows_from_frame(frame, taken)
+                    if skipped:
+                        self.log(f"  {lyr.name()}: {skipped:,} polygon(s) without a usable geocode skipped")
+                    if not got:
+                        self.log(f"  {lyr.name()}: no EA records")
+                        continue
+                    if isinstance(src, str):
+                        # The GeoPackage writer keeps a source file only if a loaded row names it.
+                        fname = os.path.basename(src.split("|")[0])
+                        for r in got:
+                            r["source_file"] = fname
+                    rows += got
+                    sources.append(src)
+                    self.log(f"  {lyr.name()}: {len(got):,} row(s)")
             finally:
                 QtWidgets.QApplication.restoreOverrideCursor()
             if not rows:
                 QtWidgets.QMessageBox.warning(self, DIALOG_TITLE, "The ticked layers gave no EA records.")
                 return
-            self._keep("gpkg", rows, f"{len(ids)} EA layer(s)")
+            self._keep("gpkg", rows, f"{len(sources)} EA layer(s)", sources)
 
         # ──────────────── match ────────────────
         def run_match(self):
@@ -1717,12 +2013,27 @@ def make_dialog_class():
                         self, DIALOG_TITLE, f"Overwrite in {folder}?\n" + "\n".join(f"• {f}" for f in existing)) \
                         != QtWidgets.QMessageBox.Yes:
                     return
-            # Geometry: polygon layers loaded in QGIS. File layers by path; others (memory, scratch) as the layer.
-            geom_sources = []
-            for lyr in QgsProject.instance().mapLayers().values():
-                if isinstance(lyr, QgsVectorLayer) and lyr.geometryType() == QgsWkbTypes.PolygonGeometry:
-                    on_disk = lyr.providerType() == "ogr" and os.path.exists(lyr.source().split("|")[0])
-                    geom_sources.append(lyr.source() if on_disk else lyr)
+            # Geometry: ONLY the EA sources loaded in the EA GeoPackages box (not every polygon layer in QGIS:
+            # the writer exports every polygon of its sources, so barangay / MBI / earlier-output layers would
+            # be added as extra features).
+            geom_sources = list(self.db.geom_sources)
+            if "gpkg" in picked and not geom_sources:
+                QtWidgets.QMessageBox.warning(
+                    self, DIALOG_TITLE, "No EA GeoPackage is loaded, so <pppmm>_ea2026.gpkg would have no "
+                    "polygons.\nLoad the EA layers / GeoPackages in the EA GeoPackages box first.")
+                return
+            # A GeoPackage open in QGIS cannot be overwritten on Windows (and must not be read as a source).
+            open_files = {os.path.normcase(os.path.abspath(lyr.source().split("|")[0]))
+                          for lyr in QgsProject.instance().mapLayers().values() if isinstance(lyr, QgsVectorLayer)}
+            if "gpkg" in picked:
+                busy = [os.path.join(f, deliverable_names(c, n)["gpkg"]) for c, n, f in targets
+                        if os.path.normcase(os.path.abspath(os.path.join(f, deliverable_names(c, n)["gpkg"])))
+                        in open_files]
+                if busy:
+                    QtWidgets.QMessageBox.warning(
+                        self, DIALOG_TITLE, "Remove these GeoPackages from the QGIS project first; they are "
+                        "about to be overwritten:\n" + "\n".join(f"• {p}" for p in busy))
+                    return
             args = self.filter_args()
             db = self.db
 
@@ -1731,45 +2042,95 @@ def make_dialog_class():
                     return write(step, prog, stop)
 
             def write(step, prog, stop):
-                done = []
+                done, problems = [], []
                 for i, (c, n, folder) in enumerate(targets):
                     if stop():
                         break
                     names = deliverable_names(c, n)
                     path = {k: os.path.join(folder, names[k]) for k in ("gpkg", "earf", "mis", "pcd")}
                     step(f"[{i + 1}/{len(targets)}] {n} ({c})")
+                    # the output must never be read back as its own geometry source
+                    out_key = os.path.normcase(os.path.abspath(path["gpkg"]))
+                    sources = [s for s in geom_sources
+                               if not (isinstance(s, str) and source_key(s)[0] == out_key)]
 
                     def cb(pct, msg="", i=i):
                         prog(int(100 * (i + pct / 100 * 0.4) / len(targets)))
                         return not stop()
-                    if "gpkg" in picked:
-                        cnt, geom = db.export_matched_to_gpkg(
-                            out_gpkg_path=path["gpkg"], city_mun=c, geometry_sources=geom_sources,
-                            layer_name=names["layer"], progress_callback=cb, **args)
-                    else:
-                        cnt, geom = db.query_matched_records(city_mun=c, limit=1, offset=0, **args)[1], 0
-                    if not cnt:
-                        step(f"  {n}: no matched records, skipped.")
+
+                    def drop_output():
+                        for sfx in ("", "-wal", "-shm"):
+                            try:
+                                os.remove(path["gpkg"] + sfx)
+                            except OSError:
+                                pass
+                    try:
+                        if "gpkg" in picked:
+                            # exactly the EA polygons of this City/Mun, found from each polygon's own codes
+                            clean, st = city_polygons(sources, c, step)
+                            step(f"  {n}: {st['kept']:,} EA polygon(s) of {c} found"
+                                 + (f", {st['duplicates']:,} exact duplicate(s) left out" if st["duplicates"] else "")
+                                 + (f", {st['no_geocode']:,} polygon(s) without a geocode skipped"
+                                    if st["no_geocode"] else ""))
+                            if not st["kept"]:
+                                why = (f"no EA polygons of {c} in the loaded EA GeoPackages (looked in geocode, "
+                                       f"ea_geocode, bgy_geocode + ean and the province / city-mun / barangay "
+                                       f"codes; {st['no_geocode']:,} polygon(s) had no usable geocode)")
+                                step(f"  {n}: NOT exported: {why}.")
+                                problems.append(f"{n} ({c}): {why}")
+                                continue
+                            cnt, geom = db.export_matched_to_gpkg(
+                                out_gpkg_path=path["gpkg"], city_mun=c, geometry_sources=[clean],
+                                layer_name=names["layer"], progress_callback=cb, **args)
+                            written_n = gpkg_feature_count(path["gpkg"])
+                            if 0 <= written_n < st["kept"]:
+                                step(f"  {n}: WARNING: {written_n:,} feature(s) written, {st['kept']:,} EA polygon(s) "
+                                     f"of {c} loaded. Check the codes of the missing EAs.")
+                            if written_n > st["kept"] or written_n <= 0:
+                                # never deliver extra EAs (or an empty / unreadable GeoPackage)
+                                drop_output()
+                                why = (f"{written_n:,} feature(s) written but {st['kept']:,} EA polygon(s) of {c} "
+                                       f"loaded; GeoPackage removed")
+                                step(f"  {n}: NOT exported: {why}.")
+                                problems.append(f"{n} ({c}): {why}")
+                                continue
+                        else:
+                            cnt, geom = db.query_matched_records(city_mun=c, limit=1, offset=0, **args)[1], 0
+                            if not cnt:
+                                step(f"  {n}: NOT exported: no matched records with the current filters.")
+                                problems.append(f"{n} ({c}): no matched records with the current filters")
+                                continue
+                        gp = path["gpkg"] if "gpkg" in picked and os.path.exists(path["gpkg"]) else None
+                        if "earf" in picked:
+                            prog(int(100 * (i + 0.5) / len(targets)))
+                            db.export_filtered_matched_to_csv(out_csv=path["earf"], city_mun=c, out_gpkg_path=gp,
+                                                              **args)
+                        if "mis" in picked:
+                            prog(int(100 * (i + 0.7) / len(targets)))
+                            db.export_filtered_matched_to_mis_excel(out_excel=path["mis"], city_mun=c,
+                                                                    out_gpkg_path=gp, **args)
+                        if "pcd" in picked:
+                            prog(int(100 * (i + 0.85) / len(targets)))
+                            db.export_filtered_matched_to_pcd_excel(out_excel=path["pcd"], city_mun=c,
+                                                                    out_gpkg_path=gp, **args)
+                    except Exception as err:  # noqa: BLE001 - one City/Mun failing must not stop the others
+                        step(f"  {n}: FAILED: {err}")
+                        problems.append(f"{n} ({c}): {err}")
                         continue
-                    gp = path["gpkg"] if "gpkg" in picked and os.path.exists(path["gpkg"]) else None
-                    if "earf" in picked:
-                        prog(int(100 * (i + 0.5) / len(targets)))
-                        db.export_filtered_matched_to_csv(out_csv=path["earf"], city_mun=c, out_gpkg_path=gp, **args)
-                    if "mis" in picked:
-                        prog(int(100 * (i + 0.7) / len(targets)))
-                        db.export_filtered_matched_to_mis_excel(out_excel=path["mis"], city_mun=c, out_gpkg_path=gp,
-                                                                **args)
-                    if "pcd" in picked:
-                        prog(int(100 * (i + 0.85) / len(targets)))
-                        db.export_filtered_matched_to_pcd_excel(out_excel=path["pcd"], city_mun=c, out_gpkg_path=gp,
-                                                                **args)
-                    step(f"  {n}: {cnt:,} record(s), {geom:,} with geometry → {folder}")
+                    written = [names[k] for k in picked if os.path.exists(path[k])]
+                    step(f"  {n}: {cnt:,} record(s), {geom:,} with geometry → {folder}: {', '.join(written)}")
                     done.append((c, n, folder, gp))
                 prog(100)
-                return done
+                return done, problems
 
-            def finished(done):
+            def finished(result):
+                done, problems = result
                 self.log(f"Deliverables written for {len(done)} City/Municipality(ies).")
+                if problems:
+                    QtWidgets.QMessageBox.warning(
+                        self, DIALOG_TITLE, f"Not exported ({len(problems)}):\n"
+                        + "\n".join(f"• {p}" for p in problems[:10])
+                        + ("\n…" if len(problems) > 10 else "") + "\n\nDetails are in the Log.")
                 if len(done) == 1 and done[0][3] and QtWidgets.QMessageBox.question(
                         self, DIALOG_TITLE, f"Exported to\n{done[0][2]}\n\nAdd the GeoPackage to the map?") \
                         == QtWidgets.QMessageBox.Yes:

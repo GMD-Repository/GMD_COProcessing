@@ -20,8 +20,8 @@ in `_coprocessing/secured/`, and nothing is read from them.
 1. **2024 POPCEN**: click **Load Files…** (Excel / CSV) or **Load Folder…**.
 2. **Preliminary EARF**: load the EARF Excel files or their folder.
 3. **EA GeoPackages**: tick the EA layers loaded in QGIS (**Select All** / **Clear**) and click
-   **Load Ticked Layers**, or load GeoPackage files / a folder. Layers without the required GeoPackage fields
-   are greyed out.
+   **Load Ticked Layers**, or load GeoPackage files / a folder. A layer is greyed out only when it has no EA
+   number field or no geocode can be worked out from its fields. A layer or file that is already loaded is skipped.
 4. Click **Match Sources**.
 5. Pick a **City/Mun** and review the list (search box, **Show**, **EA Type**, **Flags**, page buttons).
 6. Set the **Export root**, tick **GeoPackage**, **Final EARF**, **MIS** and/or **PCD EARF**, and click
@@ -44,9 +44,13 @@ flowchart LR
 ```
 
 1. **Load.** Each source is read into memory, with the same column mapping as the original's imports. A missing
-   or repeated GeoPackage `map_uuid` gets a new one.
-2. **Key.** Every row gets the 14-digit geocode (province + city/mun + barangay + EA number). A GeoPackage
-   split EA keeps its base EA geocode.
+   or repeated GeoPackage `map_uuid` gets a new one. EA layers need no fixed set of columns; polygons whose geocode
+   cannot be worked out are skipped and counted in the Log.
+2. **Key.** Every row gets the 14-digit geocode (province + city/mun + barangay + EA number). For an EA polygon it
+   is worked out from the first of these that the layer has: `geocode` / `ea_geocode` / `psgc_ea`, then
+   `bgy_geocode` + `ean`, then the province, city/mun and barangay codes + `ean`. A 16-digit code with the region
+   in front loses the 2 region digits. The City/Mun is the first 5 digits, never the file name. Codes the layer
+   lacks (for example no `city_mun` column) are filled in from the geocode. A split EA keeps its base EA geocode.
 3. **POPCEN scope.** POPCEN is read only for the City/Municipalities found in the EARF or GeoPackage data. An EA
    that is missing in POPCEN takes its codes and names from its POPCEN barangay row.
 4. **Join.** All geocodes from the three sources are outer-joined. A geocode with several EARF / GeoPackage rows
@@ -75,11 +79,18 @@ Source Year, POPCEN HH, HH Count, Bldg Count, HH Diff, Flags (red, notes in the 
 
 | Button | Output |
 |--------|--------|
-| **Export Deliverables** | `<pppmm>_ea2026.gpkg`, `<pppmm>_final_earf_<citymun>.xlsx`, `<pppmm>_MIS_<citymun>.xlsx`, `<pppmm>_earf2026_PCD.xlsx` in the City/Municipality subfolder of the export root (it must exist). Existing files are overwritten only after you confirm. The geometry comes from the polygon layers loaded in QGIS. |
+| **Export Deliverables** | `<pppmm>_ea2026.gpkg`, `<pppmm>_final_earf_<citymun>.xlsx`, `<pppmm>_MIS_<citymun>.xlsx`, `<pppmm>_earf2026_PCD.xlsx` in the City/Municipality subfolder of the export root (it must exist). Existing files are overwritten only after you confirm. The geometry is exactly the EA polygons of the City/Mun in the EA layers loaded in the EA GeoPackages box (see below). |
 | **Output Summary…** | `<pppmm>_<citymun>_summary.xlsx`: rollups and itemised validation flags for the current filters |
 | **Validation Reports…** | `<pppmm>_<citymun>_prelim_earf_validation.xlsx` and `<pppmm>_<citymun>_gpkg_validation.xlsx` |
 | **QA Review** | Checks the exported deliverables of the City/Mun against the PSA output QA rules |
 | **Add Layer to Map** | Adds the exported `<pppmm>_ea2026.gpkg` of the City/Mun |
+
+**Feature count of `<pppmm>_ea2026.gpkg`.** Before writing, the EA polygons of the City/Mun are collected from the
+loaded EA layers into one clean set: each polygon's City/Mun comes from its own geocode, an EA found twice (same
+geocode and same shape, for example in two loaded files) is kept once, and polygons without a geocode are left out.
+The Log gives these counts. After writing, the features are counted again; if the GeoPackage has more features than
+the clean set, it is removed and reported, so extra features are never delivered. Fewer features give a warning in
+the Log.
 
 The export uses the **Show** and **EA Type** filters and the search text. The writers look up region, province,
 City/Mun and barangay names in the loaded POPCEN and GeoPackage rows. While an export runs, these rows are kept in
@@ -90,6 +101,15 @@ same as in [EARF Post-Processing](earf_post_processing.md#official-geopackage-at
 
 - **Subfolder not found.** The export root needs a Region / Province / City-Mun folder for the City/Municipality.
   The root itself is also accepted when its name matches the City/Mun.
-- **Layer greyed out in the EA list.** It lacks the required GeoPackage fields; hover over it to see which.
+- **"N feature(s) written but M EA polygon(s) loaded; GeoPackage removed".** The writer produced more features than
+  the EA polygons of the City/Mun, so the GeoPackage was not delivered. Check the Log for EAs with the same geocode.
+- **"NOT exported: no EA polygons".** No loaded EA layer has polygons of that City/Mun (by their geocodes), so nothing
+  is written for it (no empty GeoPackage, no Excel files). The reasons are shown at the end of the export and in the Log.
+- **"N polygon(s) without a usable geocode skipped".** Those polygons have none of the code fields listed under
+  *How it works* (or they are empty); fill them in the EA layer and load it again.
+- **Export refused because a GeoPackage is open in QGIS.** Remove the old `<pppmm>_ea2026.gpkg` from the project
+  before exporting it again.
+- **Layer greyed out in the EA list.** It has no EA number field (a barangay or other layer), or no geocode can be
+  worked out from its fields; hover over it to see why.
 - **Many "POPCEN only" rows.** The EARF or GeoPackage of those barangays has not been loaded yet.
 - **Names missing in the deliverables.** Load the 2024 POPCEN file that covers the City/Municipality.
