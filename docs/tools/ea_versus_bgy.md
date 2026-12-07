@@ -38,7 +38,7 @@ Requires `geopandas`, `pandas`, `pyogrio` and `shapely` in the QGIS Python.
    same for several rows. Untick **Blinking dotted outline and snap preview on zoom** (Snap panel) to get
    only the plain red flash.
 6. Select the rows to fix (**Switch Fix** changes which feature takes them) and press **Snap Selected**.
-   The vertices the snap added are marked on the map; press **Review Added Vertices** to step through them.
+   The Log counts the vertices the snap added or moved; press **Review Edited Vertices** to see them.
    Changed your mind? **Undo Last Snap** takes it back.
 
 ### The list and buttons
@@ -61,9 +61,9 @@ narrow it; the magnifier button next to them zooms to the selected rows.
 | **Zoom to Selected** | Zooms to the selected rows (with the blinking outlines if ticked). |
 | **Switch Fix** | Gives the selected row to the next feature that could take it. For a detached piece (island), goes through the features of its reference area, nearest first. |
 | **Snap Selected** | Changes the features named in **Fix** for the selected rows. |
-| **Match Vertices** | Pairs the vertices along every shared edge of the checked layer: a vertex within 1 cm of a neighbour's edge is moved onto it and added to the neighbour, so both hold the same point. In EA vs BGY, a vertex on its barangay line is never moved. Undo Last Snap takes it back. |
+| **Match Vertices** | Pairs the vertices along every shared edge of the checked layer: a vertex within 1 cm of a neighbour's edge is moved onto it and added to the neighbour, so both hold the same point. Thin slivers (overlap / enclosed gap under 0.1 m², at most 50 cm wide) are fixed first. In EA vs BGY, a vertex on its barangay line is never moved. Undo Last Snap takes it back. |
 | **Undo Last Snap** | Takes back the last snap or Match Vertices (see Safety checks and saving). |
-| **Review Added Vertices** | Marks every vertex the last snap added: green dot = put on the old edge (shape unchanged), orange dot = the outline moved there, red circle = more than 5 cm off the old outline (check it). Shown by itself after each snap and when you zoom to a **Snapped** row; each press zooms to the next vertex, largest move first, and the Log lists the moved ones. If one looks wrong, press **Undo Last Snap**. |
+| **Review Edited Vertices** | Marks every vertex the last snap added or moved: green dot = put on the old edge (shape unchanged), orange dot = the outline moved there, red circle = more than 5 cm off the old outline (check it). Shown only when you press it: the markers blink 3 times, then disappear. Each press zooms to the next vertex, largest move first, and the Log lists the moved ones. If one looks wrong, press **Undo Last Snap**. |
 | **Clear** (left column) | Clears the list and the log. |
 
 ### Ticking layers
@@ -120,12 +120,13 @@ flowchart LR
      copy, and they are already saved there, so earlier snaps on that layer can no longer be undone.
    - **No matching:** features whose key is not in the reference; the whole feature is listed.
 3. **Self check (no reference).**
-   - **Overlap:** the shared area of two features, cut from the larger one. A **duplicate** (the same
+   - **Overlap:** the shared area of two features, fixed in the feature whose vertices are out of place
+     (see **Vertex fix** below), else cut from the larger one. A **duplicate** (the same
      geocode twice, where the overlap covers at least 98% of the smaller copy) can't be cut, because nothing
      would be left. Snapping deletes the smaller copy instead. The Note gives both feature ids, and
      **Switch Fix** deletes the other copy.
-   - **Gap:** land enclosed by the features but in none, added to the feature with the longest border along
-     it.
+   - **Gap:** land enclosed by the features but in none, closed by a bordering feature's vertex fix, else
+     added to the feature with the longest border along it.
 4. **Filter.** Pieces smaller than 0.1 m² (slivers) are dropped, and the rest are sorted by area.
 5. **Snap.** For each selected row the fix feature's new geometry is built:
    - a cut (difference) or an add (union);
@@ -142,9 +143,9 @@ flowchart LR
 | **Outside …** | Part of a feature outside its reference | Cuts it off the feature |
 | **Short of …** | Reference land the feature does not reach (all bordering features listed) | Adds it to the feature with the longest shared border. A detached piece (island): choose the feature with Switch Fix, nearest first |
 | **No matching …** | The feature's geocode is not in the reference layer | Nothing — fix by hand |
-| **Overlap** | Self check: land in two features | Cuts it from the larger one (Switch Fix: the other) |
-| **Gap** | Self check: land enclosed by the features but in none | Adds it to the feature with the longest border (Switch Fix: the next one) |
-| **Unmatched vertices** | A feature has a vertex within 1 cm of a neighbour's edge with no partner vertex there, or two vertices within 2 mm (duplicate). Against a reference also: a vertex up to 5 cm off its own reference line, or a reference vertex missing from an edge along that line (slivers under 0.1 sqm that the area check does not list) | Snap Selected matches them (moved at most 1 cm; in EA vs BGY a vertex on its barangay line stays put). Snapped only if a re-check finds nothing left |
+| **Overlap** | Self check: land in two features | Vertex fix of the feature with out-of-place vertices, else cuts it from the larger one (Switch Fix: the other) |
+| **Gap** | Self check: land enclosed by the features but in none | Vertex fix of a bordering feature, else adds it to the feature with the longest border (Switch Fix: the next one) |
+| **Unmatched vertices** | A feature has a vertex within 1 cm of a neighbour's edge with no partner vertex there, or two vertices within 2 mm (duplicate). Against a reference also: a vertex up to 5 cm off its own reference line, or a reference vertex missing from an edge along that line (slivers under 0.1 sqm that the area check does not list). Also the corners of a **thin sliver**: an overlap or enclosed gap under 0.1 m² and at most 50 cm wide | Snap Selected fixes the thin slivers (see below), then matches the vertices (moved at most 1 cm; in EA vs BGY a vertex on its barangay line stays put). Snapped only if a re-check finds nothing left |
 
 Holes and parts smaller than the sliver setting that an edit leaves behind are removed.
 
@@ -173,6 +174,31 @@ third feature moves there too. Checked against a reference, a vertex on the feat
 never moved. Vertices within 2 mm of each other become one point in every feature that has them, and
 duplicate vertices and spikes (a vertex that goes out and straight back) are removed, so QGIS finds no
 duplicate nodes. Undo Last Snap takes this back with the snap.
+
+**Vertex fix (self check: Overlap / Gap).** Most overlaps and gaps come from a corner or two digitised
+beside the neighbour's corner. They are fixed the way it is done by hand: the vertices of a feature that bound
+the piece and that no other feature has are each kept, removed, or moved onto a nearby corner of a
+neighbour (within 5 m, `VERTEX_FIX_M`). No vertex is added. The combination with the fewest edits is
+used, and only if the piece is gone and no new overlap, gap or growth outside the features appears (checked
+against every feature within 5 m, since a moved corner swings its whole edge). At scan time the row's
+**Fix** is set to the feature that has such a fix and the Note says what will move; Snap Selected tries it
+first, and the rows it cannot fix are cut / added along the neighbour's outline as before. Features snapped
+together are worked out against each other's new shapes. Pieces under 0.1 mm wide on average are rounding
+noise and are not listed.
+
+**Thin slivers.** An overlap or a gap enclosed by the features that is under 0.1 m² (so never an Overlap /
+Gap row) but more than 1 cm wide cannot be closed by pairing vertices alone. If it is at most 50 cm wide
+(`SLIVER_WIDTH_M`), it is fixed first, before the vertices are paired:
+
+- an overlap is cut from one of the two features along the other's outline: from the one whose reference
+  does not hold it, else from the larger;
+- a gap is added to the bordering feature with the longest edge along it (checked against a reference: only
+  to a feature whose reference holds it). A hole that a feature of another layer fills is not a gap.
+
+Each fix is kept only if the feature stays valid, gains no part, and its area changes by the sliver's area.
+Otherwise the sliver is left as it is and the Unmatched vertices row is marked **Failed** for a closer look.
+When a vertex is moved onto a neighbour's edge and that folds a needle-thin wedge beside it onto itself, the
+wedge is dropped instead of refusing the move.
 
 Snapping never piles vertices at an intersection, never leaves a needle (a vertex going out and straight
 back, which looks like a line) and never splits a feature into parts touching at a point (a bow tie):

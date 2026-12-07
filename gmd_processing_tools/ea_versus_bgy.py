@@ -1,7 +1,7 @@
 # =====================================================================================
 # EA vs Barangay Check (GMD CO Processing > EA Tools)
-# Timestamp : 2026-12-02 12:00 (Asia/Manila, UTC+08:00)
-# Version   : 1.9.0
+# Timestamp : 2026-12-07 16:00 (Asia/Manila, UTC+08:00)
+# Version   : 1.11.1
 #
 # Changelog (oldest to newest)
 #   1.0.0  Baseline as supplied: EA vs BGY / BGY vs BGY / EA vs EA checks, snapping of selected
@@ -107,6 +107,39 @@
 #          - Zooming to a Snapped row draws the vertices its snap added (new added_vertices_of()) instead of
 #            the old circles, which hid them behind the blue Unmatched vertices highlight. Markers are bigger,
 #            white-outlined and drawn on top.
+#   1.10.0 2026-12-07  Thin slivers between features are fixed with the vertices (Unmatched vertices rows that
+#            failed every time: "more than 1 cm off").
+#          - New thin_slivers(): an overlap of two features or a gap enclosed by them that is under the sliver
+#            area (0.1 sqm, so never an Overlap / Gap row) and at most 50 cm wide (SLIVER_WIDTH_M). Vertex pairing
+#            reaches only 1 cm, so these stayed: tested on a city layer, 2 overlaps (0.06 sqm) and 12 gaps were
+#            left after every snap.
+#          - Their corners are listed on the feature's Unmatched vertices row (the Note counts the slivers).
+#          - share_vertices() (Snap Selected on those rows, Match Vertices, and after every snap) first fixes
+#            them (fix_slivers): the overlap is cut from one feature (the one whose reference lacks it, else the
+#            larger) along the other's outline, the gap is added to the bordering feature with the longest edge
+#            along it (inside its own reference). Kept only if the result is valid, gains no part and its area
+#            changes by the sliver's area; otherwise the sliver is left for a closer look.
+#          - A vertex moved onto a neighbour's edge that folds a needle-thin wedge beside it onto itself (the
+#            feature becomes invalid) now drops the wedge (clean_vertices) instead of refusing the move.
+#   1.11.0 2026-12-07  Overlaps / gaps are fixed by moving the out-of-place vertices, as done by hand.
+#          - New vertex_fix(): the vertices of a feature that bound the piece and that no other feature has
+#            are kept, removed, or moved onto a nearby corner of a neighbour (within 5 m, VERTEX_FIX_M); fewest
+#            edits first, no vertex added. Kept only if the piece is gone and no new overlap, gap or growth
+#            outside the features appears (judged against every feature within 5 m of it).
+#            Before, the overlay cut the larger feature along the other's (wrong) edge: it took over the
+#            misplaced vertices and got new ones at the crossings (e.g. a 279 sqm wedge: the larger EA got 4
+#            new vertices, ~1.2 m off, while one corner of the other EA was 1.8 m off its neighbours' corner).
+#          - The Fix of an Overlap / Gap row is now the feature whose own vertices are out of place (new
+#            prefer_vertex_fixes()); the Note says what will move. If no feature has such a fix, the larger /
+#            longest-border rule and the overlay stay.
+#          - Snap Selected tries the vertex fix first; rows it cannot fix go to the overlay. Features snapped
+#            together are worked out against each other's new shapes, so neighbours fixed in one snap do not
+#            undo each other.
+#          - thin_slivers() ignores pieces under 0.1 mm wide on average (SLIVER_NOISE_M): two edges between
+#            the same shared vertices that differ by a micron listed Unmatched vertices rows no snap could fix.
+#   1.11.1 2026-12-07  Review Added Vertices renamed Review Edited Vertices. Its markers are no longer drawn after
+#            Snap Selected or when zooming to a Snapped row (the Log still counts them): only the button shows
+#            them, blinking 3 times (REVIEW_BLINKS), then they are removed.
 # =====================================================================================
 r"""
 EA vs Barangay boundary check (QGIS), with three check modes chosen in the window:
@@ -902,7 +935,50 @@ def find_self_discrepancies(ea, min_area, mode="ea_ea"):
         return gpd.GeoDataFrame({c: [] for c in ["Issue", *TABLE_KEYS, "_ea_idx", "_snappable", "_kind",
                                                   "_candidates"]}, geometry=[], crs=DATA_CRS)
     out = pd.concat(found, ignore_index=True).sort_values("Area (sqm)", ascending=False, kind="stable")
-    return gpd.GeoDataFrame(out.reset_index(drop=True), geometry="geometry", crs=DATA_CRS)
+    out = gpd.GeoDataFrame(out.reset_index(drop=True), geometry="geometry", crs=DATA_CRS)
+    return prefer_vertex_fixes(out, ea, min_area, unit)
+
+
+def vertex_fix_text(moved, removed):
+    """'move 1 vertex and remove 1' style text for a vertex fix."""
+    parts = ([f"move {moved} vertex(es) onto the neighbours' corners"] if moved else []) +             ([f"remove {removed} vertex(es)"] if removed else [])
+    return " and ".join(parts) + " (no new vertex)"
+
+
+def prefer_vertex_fixes(found, ea, min_area, unit):
+    """For each Overlap / Gap row, the feature to fix is the one whose own vertices are out of place: if
+    moving / removing some of its vertices fixes the piece (vertex_fix), that feature becomes the row's Fix
+    (fewest edits; on a tie the usual choice), as done by hand. Otherwise the row is left as it was (the
+    overlay: cut along / add up to the neighbour's outline)."""
+    if not len(found):
+        return found
+    tree = shapely.STRtree(ea.geometry.values)
+    codes = ea["EA Geocode"].astype(str)
+    for r in found.index:
+        kind = found.at[r, "_kind"]
+        if kind not in ("cut", "add"):
+            continue
+        cands = [int(c) for c in (found.at[r, "_candidates"] or [])]
+        best = None
+        for c in cands:
+            res = vertex_fix_for(ea, c, found.geometry[r], kind, min_area, tree)
+            if res is not None and (best is None or res[1] + res[2] < best[1] + best[2]):
+                best = (c, res[1], res[2])
+        if best is None:
+            continue
+        c, moved, removed = best
+        code = codes[c]
+        found.at[r, "_ea_idx"] = c
+        found.at[r, "_candidates"] = [c, *[k for k in cands if k != c]]
+        found.at[r, "_snappable"] = True
+        found.at[r, "Status"] = STATUS_PENDING
+        found.at[r, "Fix EA"] = code
+        for col in ADMIN:
+            if col in ea.columns:
+                found.at[r, col] = ea.at[c, col]
+        what = "overlap" if kind == "cut" else "gap"
+        found.at[r, "Note"] = f"Vertex fix of the {what}: {vertex_fix_text(moved, removed)} of {code}"
+    return found
 
 
 TABLE_KEYS = ["Status", "EA Geocode", "Fix EA", "EA", *ADMIN, "Area (sqm)", "Note"]
@@ -1405,9 +1481,11 @@ def switch_fix(scan, row):
                              "Chosen with Switch Fix")
     elif d.at[row, "_kind"] == "cut" and len(cands) == 2:
         other = scan.ea.at[cands[1 - cands.index(nxt)], "EA Geocode"]
-        d.at[row, "Note"] = f"Overlap: cut from {code} (keep in {other}). Chosen with Switch Fix"
+        d.at[row, "Note"] = (f"Overlap: fix {code} (keep {other}): its vertices are moved if that fixes it, "
+                             "else it is cut. Chosen with Switch Fix")
     else:
-        d.at[row, "Note"] = f"Add to {code}. Chosen with Switch Fix"
+        d.at[row, "Note"] = (f"Add to {code}: its vertices are moved if that fixes it, else the gap is added. "
+                             "Chosen with Switch Fix")
     scan.messages.pop(row, None)
     _set_layer_values(scan, [row], ["Fix EA", "Status", "Note"])
     return code
@@ -1553,6 +1631,213 @@ def clean_vertices(geom, tol=DUPLICATE_M):
 
 
 REF_TOL_M = 0.05  # a vertex this close (5 cm) to its own reference line belongs on it (checked against one)
+SLIVER_WIDTH_M = 0.5  # an overlap / enclosed gap no wider than this (50 cm) and under the sliver area is a thin
+                      # sliver: fixed with the vertices (cut from one feature / added to one), never listed alone
+SLIVER_MIN_SQM = 1e-6  # smaller than this is only floating-point noise along a shared edge
+SLIVER_NOISE_M = 1e-4  # ... and so is a piece under 0.1 mm wide on average (2 x area / perimeter), however long:
+                       # two edges between the same shared vertices that differ by a micron cannot be edited apart
+
+
+def is_noise(piece):
+    """True for a piece that is only floating-point noise (see SLIVER_MIN_SQM / SLIVER_NOISE_M)."""
+    return piece.area <= SLIVER_MIN_SQM or 2 * piece.area / max(piece.length, 1e-12) < SLIVER_NOISE_M
+
+
+def is_thin(piece, width=SLIVER_WIDTH_M):
+    """True if no point of `piece` is more than width / 2 from its outline (it is at most `width` wide)."""
+    return piece is not None and not piece.is_empty and shapely.buffer(piece, -width / 2, quad_segs=2).is_empty
+
+
+def thin_slivers(geoms, min_area, only=None):
+    """The thin slivers between geoms (working CRS): [(piece, kind, [indexes])], kind "cut" for an overlap of
+    two features, "add" for a gap enclosed by the features (indexes: the features bordering it). Only pieces
+    under min_area (bigger ones are Overlap / Gap rows) and at most SLIVER_WIDTH_M wide. `only`: indexes; a
+    sliver is kept only if one of them is involved."""
+    arr = np.array(list(geoms), dtype=object)
+    if len(arr) < 2:
+        return []
+    arr = np.array([g if g is not None else shapely.Polygon() for g in arr], dtype=object)
+    tree = shapely.STRtree(arr)
+    keep = (lambda ids: True) if only is None else (lambda ids: any(k in only for k in ids))
+    out = []
+    i, j = tree.query(arr, predicate="intersects")
+    for a, b in zip(i, j):
+        if a >= b or not keep((a, b)):
+            continue
+        for p in shapely.get_parts(shapely.intersection(arr[a], arr[b])):
+            if p.geom_type == "Polygon" and not is_noise(p) and p.area < min_area and is_thin(p):
+                out.append((p, "cut", [int(a), int(b)]))
+    # gaps: holes in the union of the features involved and those around them
+    sub = np.arange(len(arr)) if only is None else np.unique(
+        tree.query(arr[sorted(only)], predicate="dwithin", distance=SLIVER_WIDTH_M)[1])
+    union = shapely.union_all(arr[sub]) if len(sub) else None
+    for poly in shapely.get_parts(union) if union is not None else []:
+        if poly.geom_type != "Polygon":
+            continue
+        for ring in poly.interiors:
+            h = shapely.Polygon(ring)
+            if is_noise(h) or not (h.area < min_area and is_thin(h)):
+                continue
+            ids = [int(k) for k in tree.query(h, predicate="dwithin", distance=SAME_VERTEX_M)]
+            # a hole of this part of the layer that another feature fills is not a gap
+            if any(shapely.area(shapely.intersection(arr[k], h)) > SLIVER_MIN_SQM for k in ids):
+                continue
+            if ids and keep(ids):
+                out.append((h, "add", ids))
+    return out
+
+
+VERTEX_FIX_M = 5.0  # a vertex fix moves a vertex at most this far (5 m), onto a neighbour's existing corner
+VERTEX_FIX_MAX = 6  # at most this many out-of-place vertices per discrepancy are tried (else: overlay)
+_KEEP, _DROP = "keep", "drop"
+
+
+def vertex_fix(geom, piece, kind, others, min_area):
+    """Fix an Overlap ("cut") / Gap ("add") piece by editing only the vertices of `geom` (working CRS) that
+    bound it, the way it is fixed by hand: each out-of-place vertex is kept, removed, or moved onto a nearby
+    corner of a neighbouring feature (within VERTEX_FIX_M). No vertex is added.
+
+    A vertex is out of place if it lies on the piece's outline and no other feature has it (a vertex shared
+    with a neighbour, or lying on a neighbour's edge, stays put). Every combination is tried, fewest edits
+    first; one is accepted only if the feature stays valid with no extra part and, near the piece:
+      - the piece is gone (cut: none of it left in the feature; add: all of it in the feature),
+      - no land it gives up is left in no feature (no new gap),
+      - no land it takes is in another feature (no new overlap) or outside the features (no growth),
+    together under half the sliver area (or 1% of the piece). `others`: the other features near the piece.
+    Returns (new geometry, moved, removed) or None (then the overlay is used)."""
+    if geom is None or geom.is_empty or piece is None or piece.is_empty:
+        return None
+    others = [o for o in others if o is not None and not o.is_empty]
+    if not others:
+        return None
+    uniq = np.unique(shapely.get_coordinates(geom), axis=0)
+    upts = shapely.points(uniq)
+    oxy = np.unique(np.concatenate([shapely.get_coordinates(o) for o in others]), axis=0)
+    otree = shapely.STRtree(shapely.points(oxy))
+    olines = shapely.union_all([o.boundary for o in others])
+    on_piece = shapely.distance(upts, piece.boundary) <= 1e-3
+    if not on_piece.any():
+        return None
+    cand = np.flatnonzero(on_piece)
+    shared = np.zeros(len(uniq), dtype=bool)
+    hit = otree.query(upts[cand], predicate="dwithin", distance=SAME_VERTEX_M)[0]
+    shared[cand[np.unique(hit)]] = True
+    shared |= shapely.distance(upts, olines) <= SAME_VERTEX_M
+    loose = [k for k in cand if not shared[k]]
+    if not loose or len(loose) > VERTEX_FIX_MAX:
+        return None
+    # the corners a vertex may move onto: the neighbours' vertices around the piece, not already in geom
+    near = otree.query(piece, predicate="dwithin", distance=VERTEX_FIX_M)
+    targets = oxy[near] if len(near) else np.empty((0, 2))
+    if len(targets):
+        own = shapely.STRtree(upts)
+        targets = np.array([t for t in targets if not len(own.query(shapely.points(t), predicate="dwithin",
+                                                                       distance=SAME_VERTEX_M))]).reshape(-1, 2)
+    options = []
+    for k in loose:
+        d = np.hypot(*(targets - uniq[k]).T) if len(targets) else np.empty(0)
+        order = [int(i) for i in np.argsort(d) if d[i] <= VERTEX_FIX_M][:2 if len(loose) <= 3 else 1]
+        options.append([_KEEP, _DROP, *[tuple(targets[i]) for i in order]])
+    key = {tuple(uniq[k]): n for n, k in enumerate(loose)}
+
+    # the area to judge the result in: the piece and every edge leaving a loose vertex
+    reach = [piece]
+    for poly in shapely.get_parts(geom):
+        for ring in [poly.exterior, *poly.interiors]:
+            xy = shapely.get_coordinates(ring)[:-1]
+            for i, p in enumerate(xy):
+                if tuple(p) in key:
+                    reach.append(shapely.LineString([xy[i - 1], p, xy[(i + 1) % len(xy)]]))
+    box = shapely.bounds(shapely.buffer(shapely.union_all(reach), VERTEX_FIX_M * 2))
+    box_poly = shapely.box(*box)
+
+    def clip(g):
+        try:
+            return shapely.clip_by_rect(g, *box)
+        except shapely.errors.GEOSException:  # a degenerate ring in the data: clip the repaired shape
+            return shapely.intersection(shapely.make_valid(g), box_poly)
+    g_c = clip(geom)
+    o_c = shapely.union_all([clip(o) for o in others])
+    filled = shapely.union_all([shapely.Polygon(p.exterior) for p in shapely.get_parts(
+        shapely.union_all([o_c, g_c, clip(piece)])) if p.geom_type == "Polygon"])
+    tol = max(1e-4, min(min_area / 2, 0.01 * piece.area))
+
+    def build(choice):
+        polys = []
+        for poly in shapely.get_parts(geom):
+            rings = []
+            for r, ring in enumerate([poly.exterior, *poly.interiors]):
+                out = []
+                for p in shapely.get_coordinates(ring)[:-1]:
+                    n = key.get(tuple(p))
+                    c = _KEEP if n is None else choice[n]
+                    if c == _KEEP:
+                        out.append(p)
+                    elif c != _DROP:
+                        out.append(np.array(c))
+                if len(out) < 3:
+                    if r == 0:
+                        return None  # a part would vanish
+                    continue
+                rings.append(np.vstack([out, out[:1]]))
+            polys.append(shapely.Polygon(rings[0], rings[1:]))
+        new = polys[0] if len(polys) == 1 and geom.geom_type == "Polygon" else MultiPolygon(polys)
+        return clean_vertices(new, SAME_VERTEX_M)
+
+    import itertools
+    best = None
+    combos = sorted(itertools.product(*options), key=lambda c: sum(x != _KEEP for x in c))
+    for choice in combos:
+        edits = sum(x != _KEEP for x in choice)
+        if edits == 0:
+            continue
+        if best is not None and edits > best[0]:
+            break  # a fix with fewer edits was found
+        new = build(choice)
+        if new is None or new.is_empty or not new.is_valid or \
+                shapely.get_num_geometries(new) > shapely.get_num_geometries(geom):
+            continue
+        n_c = clip(new)
+        left = shapely.area(shapely.intersection(n_c, piece)) if kind == "cut" else \
+            shapely.area(shapely.difference(clip(piece), n_c))
+        lost, gained = shapely.difference(g_c, n_c), shapely.difference(n_c, g_c)
+        bad = (left + shapely.area(shapely.difference(lost, o_c)) + shapely.area(shapely.intersection(gained, o_c))
+               + shapely.area(shapely.difference(gained, filled)))
+        if bad > tol:
+            continue
+        dist = sum(float(np.hypot(*(np.array(x) - uniq[loose[n]]))) for n, x in enumerate(choice)
+                   if x not in (_KEEP, _DROP))
+        if best is None or (bad, dist) < (best[1], best[2]):
+            moved = sum(x not in (_KEEP, _DROP) for x in choice)
+            best = (edits, bad, dist, new, moved, edits - moved)
+    if best is None:
+        return None
+    return best[3], best[4], best[5]
+
+
+def vertex_fix_for(ea, idx, piece, kind, min_area, tree=None):
+    """vertex_fix() of feature `idx` of `ea`, judged against every other feature within VERTEX_FIX_M of it (a
+    moved corner swings its whole edge, which can reach features far from the piece). `tree`: an STRtree of
+    ea's geometries, used for bounding boxes only (the current geometries are tested)."""
+    geoms = ea.geometry.values
+    tree = tree or shapely.STRtree(geoms)
+    pos = list(ea.index).index(idx) if not isinstance(ea.index, pd.RangeIndex) else int(idx)
+    g = geoms[pos]
+    if g is None or g.is_empty:
+        return None
+    hits = tree.query(shapely.box(*shapely.bounds(shapely.buffer(shapely.envelope(g), VERTEX_FIX_M * 3))))
+    near = [int(k) for k in hits if int(k) != pos and geoms[int(k)] is not None and not geoms[int(k)].is_empty
+            and shapely.dwithin(geoms[int(k)], g, VERTEX_FIX_M)]
+    try:
+        return vertex_fix(geoms[pos], piece, kind, [geoms[k] for k in near], min_area)
+    except (shapely.errors.GEOSException, ValueError):
+        return None  # odd geometry: the overlay snap is used
+
+
+def sliver_points(slivers, k):
+    """Coordinates (n, 2) of the thin slivers (see thin_slivers) that feature index k is involved in."""
+    pts = [shapely.get_coordinates(p)[:-1] for p, _kind, ids in slivers if k in ids]
+    return np.unique(np.concatenate(pts), axis=0) if pts else np.empty((0, 2))
 
 
 _REF_LINES = {}
@@ -1743,6 +2028,8 @@ def share_vertices(scan, layer, snapped, undo_geoms):
             if hit.any():
                 xy[hit] = q
                 g2 = shapely.set_coordinates(shapely.from_wkb(shapely.to_wkb(g)), xy)
+                if not g2.is_valid:  # a needle-thin wedge beside the vertex folded onto itself: drop it
+                    g2 = clean_vertices(g2, SAME_VERTEX_M)
                 if not g2.is_valid or abs(g2.area - g.area) > REF_TOL_M * g.length:
                     return False
                 new[f] = g2
@@ -1869,15 +2156,83 @@ def share_vertices(scan, layer, snapped, undo_geoms):
                 geoms[f] = g2
                 touched.add(f)
 
+    def fix_slivers():
+        """Thin overlaps / enclosed gaps (under the sliver area, at most SLIVER_WIDTH_M wide) involving a
+        snapped feature: an overlap is cut from one of the two (the one whose reference does not hold it, else
+        the larger), a gap is added to the bordering feature with the longest edge along it (inside its own
+        reference, when checked against one). Vertex pairing alone cannot close them (their vertices are more
+        than 1 cm off). Each edit is kept only if the result is valid, has no extra part and its area changes
+        by the sliver's area; otherwise the sliver is left as it is."""
+        fids = list(geoms)
+        targets = {k for k, f in enumerate(fids) if f in snapped_fids}
+        if not targets:
+            return
+        others = [g for i2, g, l, f in zip(ea.index, ea.geometry.values, ea["src_layer"], ea["src_fid"])
+                  if not (l == layer_id and int(f) in geoms) and g is not None and not g.is_empty]
+        other_tree = shapely.STRtree(others) if others else None
+
+        def own_ref(f):
+            if not scan.ref or f not in keys:
+                return None
+            return scan.ref.get(keys[f])
+
+        def ok(old, new, change):
+            return (new is not None and not new.is_empty and new.is_valid
+                    and shapely.get_num_geometries(new) <= shapely.get_num_geometries(old)
+                    and abs(abs(new.area - old.area) - change) <= max(1e-4, 0.02 * change))
+
+        for piece, kind, ids in thin_slivers([geoms[f] for f in fids], scan.min_area, targets):
+            if kind == "cut":
+                a, b = fids[ids[0]], fids[ids[1]]
+                ra, rb = own_ref(a), own_ref(b)
+                inside = lambda r: r is not None and shapely.area(shapely.difference(piece, r)) <= SLIVER_MIN_SQM
+                if inside(ra) != inside(rb):
+                    order = [b, a] if inside(ra) else [a, b]  # cut from the one whose reference lacks it
+                else:
+                    order = [a, b] if geoms[a].area >= geoms[b].area else [b, a]  # cut from the larger
+                for loser in order:
+                    winner = b if loser == a else a
+                    cur = shapely.intersection(geoms[loser], geoms[winner])
+                    part = [p for p in shapely.get_parts(cur) if p.geom_type == "Polygon" and p.intersects(piece)
+                            and abs(p.area - piece.area) <= max(1e-6, 0.05 * piece.area)]
+                    if not part:
+                        break  # already fixed by an earlier edit
+                    pad = shapely.intersection(geoms[winner], shapely.buffer(part[0], SHARE_TOL_M))
+                    new = clean_vertices(shapely.difference(geoms[loser], pad), SAME_VERTEX_M)
+                    if ok(geoms[loser], new, part[0].area):
+                        geoms[loser] = new
+                        touched.add(loser)
+                        break
+            else:
+                if other_tree is not None and any(shapely.area(shapely.intersection(others[int(k)], piece))
+                                                  > SLIVER_MIN_SQM for k in other_tree.query(piece)):
+                    continue  # filled by a feature of another layer / not loaded: not a gap
+                rim = shapely.buffer(piece.boundary, SAME_VERTEX_M * 10)
+                cands = sorted((fids[k] for k in ids), key=lambda f: -shapely.length(
+                    shapely.intersection(geoms[f].boundary, rim)))
+                for owner in cands:
+                    r = own_ref(owner)
+                    if scan.ref and (r is None or shapely.area(shapely.difference(piece, r)) > SLIVER_MIN_SQM):
+                        continue  # would push the feature over its reference line
+                    if any(shapely.area(shapely.intersection(geoms[f], piece)) > SLIVER_MIN_SQM for f in fids):
+                        break  # already filled by an earlier edit
+                    new = clean_vertices(shapely.union(geoms[owner], piece), SAME_VERTEX_M)
+                    if ok(geoms[owner], new, piece.area):
+                        geoms[owner] = new
+                        touched.add(owner)
+                        break
+
     for fid, ofid in pairs:  # load them and their neighbours, so a vertex moved is found in every feature
         for f in (fid, ofid):  # that has it
             current(f)
             box = layer.getFeature(f).geometry().boundingBox()
-            box.grow(max(box.width(), box.height()) * 1e-5)
+            box.grow(max(box.width(), box.height()) * 1e-5 + 1e-5)
             for other in layer.getFeatures(QgsFeatureRequest().setFilterRect(box).setNoAttributes()):
                 if other.id() in by_fid:
                     current(other.id())
+    snapped_fids = {int(ea.at[idx, "src_fid"]) for idx in snapped}
     weld()  # first, no near-duplicate vertices / spikes (e.g. left by the snap's overlay)
+    fix_slivers()  # thin overlaps / gaps more than 1 cm wide: cut / filled, so their vertices can pair
     if scan.ref:  # checked against a reference: each feature's edges along its own line follow it exactly
         for fid in list(geoms):  # (the neighbours too: they share those edges)
             ref = scan.ref.get(keys.get(fid))
@@ -1961,11 +2316,12 @@ def neighbour_lists(geoms):
     return out
 
 
-def vertex_problems(geoms, i, nbrs, ref=None, others=None):
+def vertex_problems(geoms, i, nbrs, ref=None, others=None, slivers=None):
     """Vertices of geoms[i] (working CRS) that need matching, as an (n, 2) array: within SHARE_TOL_M of a
     neighbour's edge without the neighbour having a vertex there (within SAME_VERTEX_M), closer than
     DUPLICATE_M to the next vertex of the same ring (a duplicate), and, with its reference `ref`: off the
-    reference line by up to REF_TOL_M, or a reference vertex missing from an edge along that line."""
+    reference line by up to REF_TOL_M, or a reference vertex missing from an edge along that line, and the
+    corners of the thin slivers (see thin_slivers) it is involved in."""
     g = geoms[i]
     if g is None or g.is_empty:
         return np.empty((0, 2))
@@ -1994,6 +2350,8 @@ def vertex_problems(geoms, i, nbrs, ref=None, others=None):
             step = np.hypot(*(np.roll(c, -1, axis=0) - c).T)
             dups.extend(c[step <= DUPLICATE_M])
     out = [xy[bad]]
+    if slivers:
+        out.append(sliver_points(slivers, i))
     if dups:
         out.append(np.array(dups))
     if ref is not None:
@@ -2002,19 +2360,21 @@ def vertex_problems(geoms, i, nbrs, ref=None, others=None):
     return np.unique(out, axis=0) if len(out) else out
 
 
-def find_vertex_issues(ea, unit="EA", ref=None):
+def find_vertex_issues(ea, unit="EA", ref=None, min_area=MIN_AREA_SQM):
     """One 'Unmatched vertices' row per feature with vertices to match (see vertex_problems): Snap Selected
     matches them (share_vertices). The row's shape is a small square around each such vertex."""
     cols = ["Issue", *TABLE_KEYS, "_ea_idx", "_snappable", "_kind", "_candidates"]
     geoms = list(ea.geometry.values)
     nbrs = neighbour_lists(geoms)
+    slivers = thin_slivers(geoms, min_area)
     rows = []
     codes = ea["EA Geocode"].astype(str).values
     for k, idx in enumerate(ea.index):
         own = ref.get(ea.at[idx, "key"]) if ref and "key" in ea.columns else None
-        pts = vertex_problems(geoms, k, nbrs[k], own, all_ref_lines(ref) if ref else None)
+        pts = vertex_problems(geoms, k, nbrs[k], own, all_ref_lines(ref) if ref else None, slivers)
         if not len(pts):
             continue
+        n_thin = sum(1 for _p, _kind, ids in slivers if k in ids)
         marks = shapely.union_all(shapely.buffer(shapely.points(pts), VERTEX_MARK_M, cap_style="square"))
         others = sorted({codes[j] for j in nbrs[k]})
         admin = {c: (ea.at[idx, f"ea_{c}"] if f"ea_{c}" in ea.columns else ea.at[idx, c] if c in ea.columns else "")
@@ -2030,8 +2390,10 @@ def find_vertex_issues(ea, unit="EA", ref=None):
             "Note": f"{len(pts)} vertex(es) without their partner on a neighbouring {unit} "
                     f"({', '.join(others[:5])}{'...' if len(others) > 5 else ''})"
                     + (", off its reference line (up to 5 cm) or missing a vertex of that line" if own is not None
-                       else "") + ", or duplicated: Snap puts them in place (a vertex on its reference line "
-                    "stays put)",
+                       else "") + ", or duplicated"
+                    + (f", or around {n_thin} thin sliver(s) (overlap / gap under {min_area:g} sqm, up to "
+                       f"{SLIVER_WIDTH_M * 100:.0f} cm wide)" if n_thin else "")
+                    + ": Snap puts them in place (a vertex on its reference line stays put)",
             "_ea_idx": int(idx),
             "_snappable": True,
             "_kind": "vertex",
@@ -2098,6 +2460,8 @@ def snap_rows(scan, rows):
     deletes = {}  # layer id -> [(feature, its rows, fid)]: duplicate copies to delete
     vertex_todo = {}  # layer id -> [(feature, its Unmatched vertices rows)]
     undo_layers, undo_geoms = [], {}  # for undo_last_snap: (layer id, edit command), feature -> old geometry
+    vertex_notes, tree = {}, None  # feature -> what its vertex fix did; neighbour index (built when needed)
+    pending = {}  # feature -> its geometry before this snap, while later features are worked out
     for idx, ea_rows in todo.items():
         code = ea.at[idx, "EA Geocode"]
 
@@ -2130,8 +2494,34 @@ def snap_rows(scan, rows):
         cut_rows = [r for r in ea_rows if d.at[r, "_kind"] == "cut"]
         add_rows = [r for r in ea_rows if d.at[r, "_kind"] == "add"]
         old = ea.geometry[idx]
-        cuts, adds, clip = snap_inputs(scan, idx, ea_rows)
-        new, why = snapped_geometry(old, cuts, adds, scan.min_area, clip=clip)
+        # Self check: first the vertex fix (move / remove the feature's own vertices onto its neighbours'
+        # corners, no new vertex), as done by hand; the rows it cannot fix go to the overlay below.
+        cur, by_vertex, moved, removed = old, [], 0, 0
+        if scan.self_check:
+            if tree is None:
+                tree = shapely.STRtree(ea.geometry.values)
+            for r in sorted(cut_rows + add_rows, key=lambda r: -float(d.at[r, "Area (sqm)"])):
+                ea.at[idx, "geometry"] = cur
+                try:
+                    res = vertex_fix_for(ea, idx, d.geometry[r], d.at[r, "_kind"], scan.min_area, tree)
+                finally:
+                    ea.at[idx, "geometry"] = old
+                if res is not None:
+                    cur, by_vertex = res[0], by_vertex + [r]
+                    moved, removed = moved + res[1], removed + res[2]
+        rest = [r for r in ea_rows if r not in by_vertex]
+        why = None
+        if rest:
+            ea.at[idx, "geometry"] = cur
+            try:
+                cuts, adds, clip = snap_inputs(scan, idx, rest)
+                new, why = snapped_geometry(cur, cuts, adds, scan.min_area, clip=clip)
+            finally:
+                ea.at[idx, "geometry"] = old
+        else:
+            new = cur
+        if by_vertex:
+            vertex_notes[idx] = f"; vertex fix: {vertex_fix_text(moved, removed)}"
         if new is None:
             fail(f"the result would be {why}")
             continue
@@ -2158,7 +2548,13 @@ def snap_rows(scan, rows):
             fail(why)
             continue
         edits.setdefault(layer_id, []).append((idx, ea_rows, fid, geom, new, old_area, new_area))
+        # later features of this snap are fixed against this one's new shape (put back before the edits are
+        # written, which set it again), so two neighbours fixed together cannot undo each other
+        pending.setdefault(idx, ea.at[idx, "geometry"])
+        ea.at[idx, "geometry"] = new
 
+    for idx, geom0 in pending.items():
+        ea.at[idx, "geometry"] = geom0
     what = "overlaps / gaps" if scan.self_check else f"{MODES[scan.mode]['ref_unit']} boundaries"
     try:
         for layer_id in dict.fromkeys([*edits, *deletes, *vertex_todo]):
@@ -2192,7 +2588,7 @@ def snap_rows(scan, rows):
                     if ea_layer.changeGeometry(fid, geom):
                         ea.at[idx, "geometry"] = new
                         ea.at[idx, "src_hash"] = geometry_hash(ea_layer.getFeature(fid).geometry())
-                        msg = f"{Unit} {code} snapped: {old_area:,.0f} -> {new_area:,.0f} sqm"
+                        msg = f"{Unit} {code} snapped: {old_area:,.0f} -> {new_area:,.0f} sqm" + vertex_notes.get(idx, "")
                         outcome.update({r: (STATUS_DONE, msg) for r in ea_rows})
                         undo_geoms[idx] = old_geom
                         changed = True
@@ -2207,14 +2603,16 @@ def snap_rows(scan, rows):
                     geoms = list(ea.geometry.values)
                     nbrs = neighbour_lists(geoms)
                     pos = {i: k for k, i in enumerate(ea.index)}
+                    slivers = thin_slivers(geoms, scan.min_area, {pos[idx] for idx, _ in vtx})
                     for idx, rs in vtx:
                         own = scan.ref.get(ea.at[idx, "key"]) if scan.ref and "key" in ea.columns else None
                         left = len(vertex_problems(geoms, pos[idx], nbrs[pos[idx]], own,
-                                                   all_ref_lines(scan.ref) if scan.ref else None))
+                                                   all_ref_lines(scan.ref) if scan.ref else None, slivers))
                         code = ea.at[idx, "EA Geocode"]
                         outcome.update({r: (STATUS_DONE, f"{Unit} {code}: vertices matched") if not left else
                                         (STATUS_FAILED, f"{Unit} {code}: {left} vertex(es) could not be matched: "
-                                         "more than 1 cm off, the edit would make it invalid, or (checked against "
+                                         f"more than 1 cm off and not a thin sliver (up to {SLIVER_WIDTH_M * 100:.0f} "
+                                         "cm wide), the edit would make it invalid, or (checked against "
                                          "barangays) both vertices lie on their own barangay lines, which differ "
                                          "there by a hair. Match them in EA vs EA (no barangay line is kept "
                                          "there), or by hand") for r in rs})
@@ -2532,7 +2930,7 @@ def run_check(bgy_layers, ea_layers, min_area, step=print, mode="ea_bgy"):
 
     step(f"Checking the vertices along shared edges of the {unit}s...")
     ref = {} if self_check else {k: g for k, g in zip(bgy["key"], bgy.geometry.values) if g is not None}
-    vertex_rows = find_vertex_issues(ea, unit, ref)
+    vertex_rows = find_vertex_issues(ea, unit, ref, min_area)
     if len(vertex_rows):
         discrepancies = gpd.GeoDataFrame(pd.concat([discrepancies, vertex_rows], ignore_index=True),
                                          geometry="geometry", crs=DATA_CRS) if len(discrepancies) else \
@@ -2590,6 +2988,7 @@ LEFT_WIDTH = 315
 # snap does) and a dotted green outline of the Fix feature as it will be after Snap Selected.
 HIGHLIGHT_COLOURS = {"cut": "#ff6d00", "delete": "#ff6d00", "add": "#d50000", "none": "#616161", "after": "#00c853", "vertex": "#00acc1"}
 BLINKS = 6           # on/off steps of 300 ms, then the outlines stay drawn
+REVIEW_BLINKS = 6    # Review Edited Vertices: markers blink 3 times (6 on/off steps of 300 ms), then vanish
 MAX_PREVIEWS = 50    # most "after snap" outlines drawn at once
 MIN_ZOOM_M = 55.0  # 55 m: zooming to a tiny piece (e.g. 1 sqm) still shows its surroundings
 
@@ -2788,12 +3187,17 @@ HELP_HTML = f"""
                             "(<i>&lt;name&gt;_multi.gpkg</i> next to the original, which is hidden but not "
                             "changed) and snaps into that."),
       ("No matching &hellip;", "The feature's geocode is not in the reference layer. Fix it by hand."),
-      ("Overlap", "<i>Self check.</i> Two features cover the same land. Snapping cuts it from the larger one; "
-                  "use <b>Switch Fix</b> to cut it from the other one instead. A <b>duplicate</b> (the same "
+      ("Overlap", "<i>Self check.</i> Two features cover the same land. If one of them has vertices out of "
+                  "place (its corner beside the neighbour's corner), that one is fixed the way it is done by "
+                  "hand: those vertices are moved onto the neighbours' corners or removed, and no vertex is "
+                  "added (the Note says how many). Otherwise snapping cuts the overlap from the larger one; "
+                  "use <b>Switch Fix</b> to fix the other one instead. A <b>duplicate</b> (the same "
                   "geocode twice, one copy covering the other) is fixed by deleting the smaller copy; the Note "
                   "gives both feature ids, and Switch Fix picks the other copy."),
-      ("Gap", "<i>Self check.</i> Land enclosed by the features but in none of them. Snapping adds it to the "
-              "feature with the longest border along it; <b>Switch Fix</b> picks the next bordering feature."),
+      ("Gap", "<i>Self check.</i> Land enclosed by the features but in none of them. If a bordering feature "
+              "closes it by moving / removing its own vertices onto the neighbours' corners, that one is "
+              "fixed so (no vertex added); otherwise snapping adds the gap to the feature with the longest "
+              "border along it. <b>Switch Fix</b> picks the next bordering feature."),
   ])}
   <p style="margin:6px 0 0 0;">Each row names the feature to change in <b>Fix EA</b> / <b>Fix BGY</b>. Use the
      <b>Show</b> list to filter by issue or status, and the search box to find a name, geocode or barangay.
@@ -2815,11 +3219,11 @@ HELP_HTML = f"""
                          "undo the snap before that. It is refused (nothing changes) if you edited those layers or "
                          "used Edit &gt; Undo afterwards; if their edits were saved or discarded, or a layer was "
                          "removed, the snaps can no longer be undone here."),
-      ("Review Added Vertices", "Marks every vertex the last snap added, so you can check it before saving: "
+      ("Review Edited Vertices", "Marks every vertex the last snap added or moved, so you can check it before saving: "
                                 "<b>green dot</b> = put on the old edge (shape unchanged), <b>orange dot</b> = "
                                 "the outline moved there, <b>red circle</b> = more than 5 cm off the old outline "
-                                "(check it). Shown by itself after each snap, and when you zoom to a <i>Snapped</i> row; press it to zoom from one vertex to "
-                                "the next, largest move first. The Log lists the ones that moved. If one looks "
+                                "(check it). Shown only when you press it: the markers blink 3 times, then "
+                                "disappear. Each press zooms to the next vertex, largest move first. The Log lists the ones that moved. If one looks "
                                 "wrong, use <b>Undo Last Snap</b>."),
       ("Clear", "Clears the list and the log."),
   ])}
@@ -2851,7 +3255,11 @@ HELP_HTML = f"""
     <li>Every scan also lists <b>Unmatched vertices</b> (teal): one row per feature that has a vertex within
         1 cm of a neighbour's edge with no partner vertex there, or two vertices within 2 mm (a duplicate).
         In EA vs BGY also: a vertex up to 5 cm off its own barangay line, or a barangay vertex missing from an
-        EA edge along that line. These slivers are under 0.1 sqm, so they are not Outside / Short of BGY rows,
+        EA edge along that line. Also the corners of <b>thin slivers</b>: an overlap or enclosed gap under
+        0.1 sqm and at most 50 cm wide. Snapping first cuts such an overlap from one feature (the larger, or
+        the one whose barangay does not hold it) or adds such a gap to the feature with the longest edge along
+        it, then pairs the vertices. Each fix is kept only if the shape stays valid, gains no part and its area
+        changes by the sliver's area; otherwise the row is Failed and the sliver left for a closer look. These slivers are under 0.1 sqm, so they are not Outside / Short of BGY rows,
         but they show on the map when zoomed in; snapping puts the EA edge exactly on the barangay line.</li>
     <li>Snapping never leaves several vertices bunched at one intersection, a vertex out and straight back (a
         line), or a feature split into parts touching at a point (a bow tie): leftover slivers are taken whole,
@@ -3123,7 +3531,7 @@ def make_dialog_class():
             self.scan_result = None
             self.bands = []     # map highlight rubber bands
             self._blink = None  # their blink timer
-            self._review = None  # Review Added Vertices: {entry, verts, next} of the last snap reviewed
+            self._review = None  # Review Edited Vertices: {entry, verts, next} of the last snap reviewed
             self.running = False
             self._inputs_ok = False
             self.is_dark = self.palette().color(self.palette().Window).lightness() < 128
@@ -3314,7 +3722,7 @@ def make_dialog_class():
                 "before that. Refused if you edited those layers or used Edit > Undo afterwards; not\n"
                 "possible once their edits were saved or discarded.")
             self.undo_btn.clicked.connect(self.undo_snap)
-            self.review_btn = button("Review Added Vertices", 32, "/mActionVertexTool.svg")
+            self.review_btn = button("Review Edited Vertices", 32, "/mActionVertexTool.svg")
             self.review_btn.setToolTip(
                 "Mark on the map every vertex the last snap added, to check it before saving:\n"
                 "  green dot  = put on the old edge (shape unchanged)\n"
@@ -4390,12 +4798,6 @@ def make_dialog_class():
                 if new is not None:
                     band(new, HIGHLIGHT_COLOURS["after"], Qt.DotLine, 3, alpha=35)
                     previews += 1
-            added = added_vertices_of(self.scan_result, done_idx) if done_idx else []
-            self.draw_added_vertices(added, clear=False)
-            if done_idx:
-                far = sum(v["offset"] > FAR_VERTEX_M for v in added)
-                self.log(f"Map: {len(added):,} vertex(es) added by the snap (green on the old edge, orange moved, "
-                         f"red circle > {FAR_VERTEX_M * 100:.0f} cm off: {far:,}).")
 
             state = {"ticks": 0}
 
@@ -4503,12 +4905,13 @@ def make_dialog_class():
             if fresh or self._review is None or self._review["entry"] is not entry:
                 verts = added_vertices(scan, entry)
                 self._review = {"entry": entry, "verts": verts, "next": 0}
-                self.draw_added_vertices(verts)
+                if not fresh:  # right after a snap nothing is drawn: only the button shows them
+                    self.draw_added_vertices(verts)
                 far = sum(v["offset"] > FAR_VERTEX_M for v in verts)
                 moved = sum(ON_EDGE_M < v["offset"] <= FAR_VERTEX_M for v in verts)
-                self.log(f"Added vertices: {len(verts):,} ({len(verts) - moved - far:,} on the old edge, "
+                self.log(f"Edited vertices: {len(verts):,} ({len(verts) - moved - far:,} on the old edge, "
                          f"{moved:,} where the outline moved, {far:,} more than {FAR_VERTEX_M * 100:.0f} cm "
-                         "off - check these). Press Review Added Vertices to step through them.")
+                         "off - check these). Press Review Edited Vertices to show / step through them.")
                 for v in verts[:20]:
                     if v["offset"] > ON_EDGE_M:
                         self.log(f"  {v['code']}: {v['offset']:.3f} m off the old outline")
@@ -4516,7 +4919,7 @@ def make_dialog_class():
                     return
             rv = self._review
             if not rv["verts"]:
-                self.log("The last snap added no vertices.")
+                self.log("The last snap edited no vertices.")
                 return
             k = rv["next"] % len(rv["verts"])
             rv["next"] = k + 1
@@ -4528,10 +4931,12 @@ def make_dialog_class():
             box = QgsRectangle(v["point"].x - h, v["point"].y - h, v["point"].x + h, v["point"].y + h)
             canvas.setExtent(to_canvas.transformBoundingBox(box))
             canvas.refresh()
+            self.draw_added_vertices(rv["verts"])  # blink them again around the vertex zoomed to
             self.log(f"Vertex {k + 1}/{len(rv['verts'])}: {v['code']}, {v['offset']:.3f} m off the old outline")
 
         def draw_added_vertices(self, verts, clear=True):
-            """Persistent markers (until the next zoom / scan / snap / Clear) on the added vertices."""
+            """Markers on the edited vertices (Review Edited Vertices only): they blink 3 times, then are
+            removed."""
             if clear:
                 self.clear_highlight()
             if not verts:
@@ -4568,6 +4973,26 @@ def make_dialog_class():
                 b.setSecondaryStrokeColor(QColor("white"))  # stands out on the blue vertex squares
                 b.setZValue(1000)  # above the other highlight bands
                 self.bands.append(b)
+            marks = list(self.bands[-len([p for p in groups.values() if p]):])
+            state = {"ticks": 0}
+
+            def blink():  # on / off 3 times (300 ms each), then gone
+                state["ticks"] += 1
+                try:
+                    for b in marks:
+                        b.setVisible(state["ticks"] % 2 == 0)
+                except RuntimeError:  # canvas items already deleted
+                    self.clear_highlight()
+                    return
+                if state["ticks"] >= REVIEW_BLINKS:
+                    self.clear_highlight()
+
+            if self._blink is not None:
+                self._blink.stop()
+                self._blink.deleteLater()
+            self._blink = QTimer(self)
+            self._blink.timeout.connect(blink)
+            self._blink.start(300)
 
         def snap_into_multipart_copies(self):
             """Rows refused because their feature would get a second part (e.g. an island) in a single-part
