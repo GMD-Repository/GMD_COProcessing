@@ -90,8 +90,8 @@ flowchart LR
    would only repeat it. That row carries the contested polygon's own attributes, the claimants in
    `involved_areas` / `involved_bgys`, and the MBI level across all of them.
 9. **Export (optional, Overlaps, Gaps and Disputed mode).** Overlaps, Gaps and Disputed Areas are merged,
-   with `mbi_type`,
-   `mbi_status` and `mbi_remarks` added, then split by **province**: the first 3 digits of
+   with `mbi_type`
+   and `mbi_remarks` added, then split by **province**: the first 3 digits of
    each row's `geocode`. Each province is written to its own GPKG, named after the code and the `province`
    field, and loaded into the project. A row belongs to its own barangay's province, so an inter-province
    MBI is in both provinces' files.
@@ -144,7 +144,6 @@ used instead, in this order: `hh_count`, `est_hh`, `household_count`, `household
 | `mbi_type` | `Overlap`, `Gap` or `Disputed` |
 | `mbi_remarks` | Empty, for the reviewer |
 | `mbi_scope` | The MBI types this run looked for: `Gap,Overlap` or `Gap,Overlap,Disputed`. Lets the [Barangay Selector](mbi_coverage_selector.md#barangay-selector-rules) tell *not looked for* from *not found* — without it, disputed areas skipped by an unticked **Include Disputed Areas** would read as resolved. |
-| `mbi_status` | `2_Pending` on every `Disputed` row, and on `1_Inter-Region` / `2_Inter-Province` rows; otherwise empty |
 
 ---
 

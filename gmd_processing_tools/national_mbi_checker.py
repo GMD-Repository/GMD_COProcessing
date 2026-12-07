@@ -9,7 +9,7 @@ whole country (merge as many barangay layers as needed):
   - One row per ordered pair of involved areas (A -> B and B -> A), with the MBI level
     between them (Inter-Region, Inter-Province, Inter-City/Mun, Inter-Barangay, Within-Barangay)
   - Counts building points inside each overlap / gap
-  - Optional: exports the merged MBI layer (with mbi_type / mbi_status fields) as a GPKG
+  - Optional: exports the merged MBI layer (with mbi_type / mbi_remarks fields) as a GPKG
 
 How to run:
   - From the GMD CO Processing panel: select the script and click 'Run'.
@@ -334,8 +334,8 @@ class NationalMBIChecker(QgsProcessingAlgorithm):
                 "<province code>_<province>_mbi.gpkg (e.g. 027_Ifugao_mbi.gpkg), saved to the "
                 "chosen Export folder. Each holds the overlap, gap and disputed rows of that "
                 "province's barangays (an inter-province MBI is in both provinces' files), "
-                "plus mbi_type (Overlap / Gap / Disputed), mbi_status (2_Pending on every "
-                "disputed row), mbi_remarks and mbi_scope (the MBI types this run looked for, "
+                "plus mbi_type (Overlap / Gap / Disputed), mbi_remarks "
+                "and mbi_scope (the MBI types this run looked for, "
                 "so a later counter-check can tell 'not looked for' from 'not found').\n\n"
                 "est_hhcount = sum of the household count of the building points inside the MBI "
                 "(per point: est_hhcount, or hhcount when est_hhcount is empty; also "
@@ -936,18 +936,12 @@ class NationalMBIChecker(QgsProcessingAlgorithm):
 
     def _export_merged(self, overlap_layer, gap_layer, disputed_layer, export_folder, timestamp,
                        context, feedback, scope='Gap,Overlap'):
-        """Merge Overlaps + Gaps + Disputed (with mbi_type / mbi_status fields) and write one GPKG per
+        """Merge Overlaps + Gaps + Disputed (with mbi_type / mbi_remarks fields) and write one GPKG per
         province (<code>_<Province>_mbi.gpkg), then load them."""
 
         def mbi_extras(mbi_type):
-            # A Disputed area is pending by definition; a gap / overlap only when the
-            # barangays involved are in different regions or provinces.
-            status = ("'2_Pending'" if mbi_type == 'Disputed' else
-                      "CASE WHEN \"mbi_level\" IN ('1_Inter-Region', '2_Inter-Province') "
-                      "THEN '2_Pending' END")
             return [
                 ('mbi_type', f"'{mbi_type}'"),
-                ('mbi_status', status),
                 ('mbi_remarks', 'NULL'),
                 # What this run looked for - so a reader can tell an MBI type that was
                 # never checked from one that was checked and not found.
@@ -967,17 +961,21 @@ class NationalMBIChecker(QgsProcessingAlgorithm):
             feedback.pushInfo("No gaps, overlaps or disputed areas found - nothing to export.")
             return
 
-        merged = processing.run("native:mergevectorlayers", {
+        # is_child_algorithm: the context keeps the temporary layer (OUTPUT is its id), so it
+        # cannot be deleted while the export still needs it.
+        merged_id = processing.run("native:mergevectorlayers", {
             'CRS': QgsCoordinateReferenceSystem('EPSG:4326'), 'LAYERS': parts, 'OUTPUT': 'memory:'
-        }, context=context, feedback=feedback)['OUTPUT']
+        }, context=context, feedback=feedback, is_child_algorithm=True)['OUTPUT']
+        merged = context.getMapLayer(merged_id)
 
         # Province of each row = first 3 digits of its barangay geocode; the name
         # comes from the 'province' field (first non-empty value seen).
-        provinces = {}
+        provinces, row_counts = {}, {}
         for f in merged.getFeatures():
             code = str(f['geocode'] or '')[:3]
             if not code:
                 continue
+            row_counts[code] = row_counts.get(code, 0) + 1
             name = _val(f, 'province')
             if code not in provinces or (not provinces[code] and name):
                 provinces[code] = name
@@ -998,21 +996,21 @@ class NationalMBIChecker(QgsProcessingAlgorithm):
                 except Exception as e:
                     feedback.reportError(f"Could not replace {file_path} (open in QGIS?): {e}")
                     continue
-            subset = processing.run("native:extractbyexpression", {
-                'INPUT': merged, 'EXPRESSION': f"left(to_string(\"geocode\"), 3) = '{code}'",
+            subset_id = processing.run("native:extractbyexpression", {
+                'INPUT': merged_id, 'EXPRESSION': f"left(to_string(\"geocode\"), 3) = '{code}'",
                 'OUTPUT': 'memory:'
-            }, context=context, feedback=feedback)['OUTPUT']
+            }, context=context, feedback=feedback, is_child_algorithm=True)['OUTPUT']
             # Also drops the 'layer'/'path' fields added by the merge.
             processing.run("native:refactorfields", {
-                'INPUT': subset, 'OUTPUT': file_path, 'FIELDS_MAPPING': keep
-            }, context=context, feedback=feedback)
+                'INPUT': subset_id, 'OUTPUT': file_path, 'FIELDS_MAPPING': keep
+            }, context=context, feedback=feedback, is_child_algorithm=True)
 
             layer_details = QgsProcessingContext.LayerDetails(base, context.project(), "OUTPUT")
             processor = MBIStylePostProcessor(STYLE_PATH)
             self.post_processors.append(processor)
             layer_details.setPostProcessor(processor)
             context.addLayerToLoadOnCompletion(file_path, layer_details)
-            feedback.pushInfo(f"Exported {subset.featureCount()} rows: {file_path}")
+            feedback.pushInfo(f"Exported {row_counts[code]} rows: {file_path}")
 
 
 # ======================== HEADLESS / DIALOG RUNNER ========================
