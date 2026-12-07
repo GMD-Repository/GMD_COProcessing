@@ -3,7 +3,7 @@
 One page per tool in [`gmd_processing_tools/`](../gmd_processing_tools/). Every tool opens from the
 **GMD CO Processing** menu (**EA Tools** submenu) or from the plugin panel (pick it, then **Run**).
 **MBI Coverage Selector**, **National-Level MBI Checker** and **[TEST] EARF Inconsistency Checks** are listed at the top level of the menu.
-Each tool window also has a **Help and Information** tab with the same guidance (the two MBI checkers open
+Each tool window also has a **Help and Information** tab with the same guidance (the two MBI checkers and the EA Attribute Validator open
 as Processing dialogs, with their help in the dialog's side panel).
 
 Every page has a **How it works** section — a flowchart plus step-by-step explanation of what the tool does
@@ -15,6 +15,7 @@ to your data (the rules, thresholds and matching keys it uses).
 | [National-Level MBI Checker](tools/national_mbi_checker.md) | `national_mbi_checker.py` | Finds gaps, overlaps and disputed areas between barangay polygons (up to national scale), with the MBI level of each pair |
 | [EA vs Barangay Check](tools/ea_versus_bgy.md) | `ea_versus_bgy.py` | Compares EAs with their barangay (or barangays / EAs with each other) and snaps the mismatches |
 | [MBI Coverage Selector](tools/mbi_coverage_selector.md) | `mbi_coverage_selector.py` | Counter-checks the remaining MBIs, chooses the covering barangay, then the covering EA, and writes the coverage status |
+| [EA Attribute Validator](tools/ea_attribute_validator.md) | `ea_attribute_validator.py` | Checks the attribute fields of loaded EA layers against the correct EA fields and lists the inconsistent fields in a scratch layer |
 | [EARF Post-Processing](tools/earf_post_processing.md) | `earf_post_processing.py` | Matches POPCEN, Preliminary EARF and EA GeoPackages on geocode and exports the final deliverables |
 | [\[TEST\] EARF Inconsistency Checks](tools/test_earf_inconsistency.md) | `test_earf_inconsistency.py` | **Test.** Checks the EA GeoPackage and Preliminary EARF (against the 2024 household worksheet), fixes what the Recommended Actions allow (GeoPackage edit session, EARF `_fixed` copy) and writes the two List of Inconsistencies workbooks |
 

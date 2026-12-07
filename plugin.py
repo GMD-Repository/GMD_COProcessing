@@ -186,7 +186,7 @@ class GMDCOProcessingPlugin:
         self.dock.raise_()
 
     def _run_script(self, path):
-        if not self.dock.run_script(path):
+        if not self.dock.run_script(path) and self.dock is not None:  # None: reloaded meanwhile
             self._show_panel()  # show the error in the panel log
 
     def _new_script(self):

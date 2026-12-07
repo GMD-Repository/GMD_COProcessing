@@ -7,8 +7,8 @@ import sys
 import traceback
 from contextlib import redirect_stderr, redirect_stdout
 
-from qgis.core import QgsApplication
-from qgis.PyQt import uic
+from qgis.core import QgsApplication, QgsMessageLog
+from qgis.PyQt import sip, uic
 from qgis.PyQt.QtCore import QFileSystemWatcher, QSize, Qt, QUrl
 from qgis.PyQt.QtGui import QDesktopServices, QFont
 from qgis.PyQt.QtWidgets import (
@@ -116,6 +116,8 @@ class GMDCOProcessingDock(QDockWidget, FORM_CLASS):
         self._update_buttons()
 
     def _update_buttons(self):
+        if sip.isdeleted(self):
+            return  # plugin reloaded while a script was still running
         has_script = self._selected_path() is not None
         for button in (self.runButton, self.openButton):
             button.setEnabled(has_script and not self._running)
@@ -123,6 +125,9 @@ class GMDCOProcessingDock(QDockWidget, FORM_CLASS):
         self.scriptList.setEnabled(not self._running)
 
     def log(self, text):
+        if sip.isdeleted(self):  # plugin reloaded while a script was still running
+            QgsMessageLog.logMessage(text, "GMD CO Processing")
+            return
         self.logView.appendPlainText(text)
 
     # ------------------------------------------------------------------- run
