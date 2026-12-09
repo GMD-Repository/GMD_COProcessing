@@ -22,14 +22,15 @@ in `_coprocessing/secured/`, and nothing is read from them.
 3. **EA GeoPackages**: tick the EA layers loaded in QGIS (**Select All** / **Clear**) and click
    **Load Ticked Layers**, or load GeoPackage files / a folder. A layer is greyed out only when it has no EA
    number field or no geocode can be worked out from its fields. A layer or file that is already loaded is skipped.
-4. Click **Match Sources**.
+4. Click **Match Sources** (with **Match after loading** ticked, the default, it runs by itself after each load).
 5. Pick a **City/Mun** and review the list (search box, **Show**, **EA Type**, **Flags**, page buttons).
 6. Set the **Export root**, tick **GeoPackage**, **Final EARF**, **MIS** and/or **PCD EARF**, and click
    **Export Deliverables**. With *All City/Mun*, every matched City/Municipality is exported into its own subfolder.
 
 **Replace what is loaded** (on by default) replaces a source when you load it again; turn it off to add to it.
-After loading more data, click **Match Sources** again. Loading, matching and exports run in the background;
-**Stop** cancels them.
+After loading more data, click **Match Sources** again (automatic with **Match after loading**). Loading, matching and
+exports run in the background; **Stop** cancels them. The last folders used and the export root are remembered
+between sessions.
 
 ## How it works
 
@@ -79,28 +80,31 @@ Source Year, POPCEN HH, HH Count, Bldg Count, HH Diff, Flags (red, notes in the 
 
 | Button | Output |
 |--------|--------|
-| **Export Deliverables** | `<pppmm>_ea2026.gpkg`, `<pppmm>_final_earf_<citymun>.xlsx`, `<pppmm>_MIS_<citymun>.xlsx`, `<pppmm>_earf2026_PCD.xlsx` in the City/Municipality subfolder of the export root (it must exist). Existing files are overwritten only after you confirm. The geometry is exactly the EA polygons of the City/Mun in the EA layers loaded in the EA GeoPackages box (see below). |
+| **Export Deliverables** | `<pppmm>_ea2026.gpkg`, `<pppmm>_final_earf_<citymun>.xlsx`, `<pppmm>_MIS_<citymun>.xlsx`, `<pppmm>_earf2026_PCD.xlsx` in the City/Municipality subfolder of the export root; if it is missing, you are offered to create `<pppmm>_<citymun>` in the export root. Existing files are overwritten only after you confirm. The geometry is exactly the EA polygons of the City/Mun in the EA layers loaded in the EA GeoPackages box (see below). |
 | **Output Summary…** | `<pppmm>_<citymun>_summary.xlsx`: rollups and itemised validation flags for the current filters |
 | **Validation Reports…** | `<pppmm>_<citymun>_prelim_earf_validation.xlsx` and `<pppmm>_<citymun>_gpkg_validation.xlsx` |
 | **QA Review** | Checks the exported deliverables of the City/Mun against the PSA output QA rules |
 | **Add Layer to Map** | Adds the exported `<pppmm>_ea2026.gpkg` of the City/Mun |
 
-**Feature count of `<pppmm>_ea2026.gpkg`.** Before writing, the EA polygons of the City/Mun are collected from the
-loaded EA layers into one clean set: each polygon's City/Mun comes from its own geocode, an EA found twice (same
+**Feature count of `<pppmm>_ea2026.gpkg`.** Before writing, the loaded EA layers are read once and their polygons
+are grouped by City/Mun into one clean set each: each polygon's City/Mun comes from its own geocode, an EA found twice (same
 geocode and same shape, for example in two loaded files) is kept once, and polygons without a geocode are left out.
 The Log gives these counts. After writing, the features are counted again; if the GeoPackage has more features than
 the clean set, it is removed and reported, so extra features are never delivered. Fewer features give a warning in
-the Log.
+the Log. At the end, the Log lists each City/Mun with its EA count, duplicates left out and files written, and
+what was not exported.
 
 The export uses the **Show** and **EA Type** filters and the search text. The writers look up region, province,
 City/Mun and barangay names in the loaded POPCEN and GeoPackage rows. While an export runs, these rows are kept in
-a temporary file in the system temp folder, which is deleted when the export ends. The GeoPackage attribute schema is the
+a temporary file in the system temp folder. It is built once, rebuilt only when the POPCEN or EA rows change,
+and deleted when the window closes. The GeoPackage attribute schema is the
 same as in [EARF Post-Processing](earf_post_processing.md#official-geopackage-attribute-schema-20-fields).
 
 ## Troubleshooting
 
 - **Subfolder not found.** The export root needs a Region / Province / City-Mun folder for the City/Municipality.
-  The root itself is also accepted when its name matches the City/Mun.
+  The root itself is also accepted when its name matches the City/Mun. Answer **Yes** to create
+  `<pppmm>_<citymun>` folders in the export root instead.
 - **"N feature(s) written but M EA polygon(s) loaded; GeoPackage removed".** The writer produced more features than
   the EA polygons of the City/Mun, so the GeoPackage was not delivered. Check the Log for EAs with the same geocode.
 - **"NOT exported: no EA polygons".** No loaded EA layer has polygons of that City/Mun (by their geocodes), so nothing
