@@ -25,7 +25,8 @@ workbook per input in the *EA List of Inconsistencies* template:
 | 3 | Final EARF Sheet | `07010_final_earf_sapa_sapa.xlsx` | *Final EARF* (its *Reconciliation Log* is read too) |
 | 4 | MIS EARF Sheet | `07010_MIS_sapa_sapa.xlsx` | *MIS* |
 
-The New EA Code column is *Final Enumeration Area Code*. A check whose column an input lacks is listed as
+The New EA Code column is *Final Enumeration Area Code* in the EARF sheets. In the GeoPackage it is `new_ean`,
+or `ean` when there is no `new_ean` field (`ean` already holds the 2026 code). A check whose column an input lacks is listed as
 **n/a** with the reason. For example, the PCD and MIS sheets have no EA Type or Source Year, and the MIS sheet
 has no household or building count.
 

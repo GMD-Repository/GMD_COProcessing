@@ -446,7 +446,8 @@ def gpkg_colmap(cols):
         "city_mun": pick(cols, "city_mun", "municipality", "citymun"),
         "barangay": pick(cols, "barangay"),
         "ean": pick(cols, "ean", "ea"),
-        "new_ean": pick(cols, "new_ean", "new_ea_code"),
+        # post-processing GeoPackage: ean already holds the 2026 code, so it is the New EA Code
+        "new_ean": pick(cols, "new_ean", "new_ea_code") or pick(cols, "ean", "ea"),
         "hh_count": pick(cols, "hh_count", "hhcount"), "bldg_count": pick(cols, "bldg_count", "bldgcount"),
         "ea_type": pick(cols, "ea_type"), "sy": pick(cols, "sy", "source_year"),
         "ea_count": pick(cols, "eacount", "ea_count", "number_of_eas"),
@@ -1137,7 +1138,8 @@ then becomes that input; the original is not changed. The tool then checks again
 <h3>Inputs</h3>
 <ul>
 <li><b>1. EA GeoPackage</b>: the ea2026 layer (<code>ea_geocode, ean, ea_type, hhcount, bldgcount, sy,
-remarks</code> …). Unsaved edits are included. The New EA Code checks need a <code>new_ean</code> field.</li>
+remarks</code> …). Unsaved edits are included. The New EA Code checks use <code>new_ean</code>, or <code>ean</code> when there is no
+<code>new_ean</code> field (in the post-processing GeoPackage <code>ean</code> already holds the 2026 code).</li>
 <li><b>2. PCD EARF</b>: the <i>Final EARF</i> sheet of <code>&lt;code&gt;_earf2026_PCD.xlsx</code>.</li>
 <li><b>3. Final EARF Sheet</b>: the <i>Final EARF</i> sheet of <code>&lt;code&gt;_final_earf_&lt;name&gt;.xlsx</code>.
 Its <b>Reconciliation Log</b> sheet is read too, as the 2024 POPCEN reference (the <i>EA Subject for
