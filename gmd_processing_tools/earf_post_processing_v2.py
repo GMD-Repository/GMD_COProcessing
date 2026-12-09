@@ -202,7 +202,8 @@ HELP_HTML = f"""
     <li>Under <b>Preliminary EARF</b>, load the EARF Excel files or their folder.</li>
     <li>Under <b>EA GeoPackages</b>, tick the EA layers loaded in QGIS and click <b>Load Ticked Layers</b>,
         or load GeoPackage files / a folder. A layer or file already loaded is skipped.</li>
-    <li>Click <b>Match Sources</b>. Every geocode found in any source is listed with its status.</li>
+    <li>Click <b>Match Sources</b>. Every geocode found in any source is listed with its status. With
+        <b>Match after loading</b> ticked (default), this runs by itself after each load.</li>
     <li>Pick a <b>City/Mun</b> and review the list (search, <b>Show</b>, <b>EA Type</b>, <b>Flags</b>).</li>
     <li>Set the <b>Export root</b>, tick the deliverables and click <b>Export Deliverables</b>. With
         <i>All City/Mun</i> every matched City/Municipality is exported into its own subfolder.</li>
@@ -210,7 +211,8 @@ HELP_HTML = f"""
   <p style="margin:0 0 8px 0;">No database is used: the sources are read straight from the files and layers
   and kept in memory while this window is open (closing it clears them). <b>Replace what is loaded</b> (on)
   replaces a source when you load it again; off adds to it. After loading more data, click <b>Match Sources</b>
-  again.</p>
+  again (done for you when <b>Match after loading</b> is ticked). The last folders used and the export root
+  are remembered.</p>
 
   {_H3}Match status</h3>
   {_help_table([
@@ -246,7 +248,8 @@ HELP_HTML = f"""
     ("Export Deliverables", "Writes the ticked files into the City/Municipality subfolder of the export root: "
      "<code>&lt;pppmm&gt;_ea2026.gpkg</code>, <code>&lt;pppmm&gt;_final_earf_&lt;citymun&gt;.xlsx</code>, "
      "<code>&lt;pppmm&gt;_MIS_&lt;citymun&gt;.xlsx</code>, <code>&lt;pppmm&gt;_earf2026_PCD.xlsx</code>. "
-     "The subfolder must already exist."),
+     "If a City/Mun has no subfolder, you are offered to create <code>&lt;pppmm&gt;_&lt;citymun&gt;</code> in "
+     "the export root. The EA polygons are read once for all City/Muns; a summary is written to the Log."),
     ("Output Summary…", "Excel <code>&lt;pppmm&gt;_&lt;citymun&gt;_summary.xlsx</code>: rollups and the itemised "
      "validation flags, for the current filters."),
     ("Validation Reports…", "Preliminary EARF and GeoPackage completeness &amp; consistency workbooks for the "
@@ -259,7 +262,8 @@ HELP_HTML = f"""
   {_H3}Troubleshooting</h3>
   <ul style="margin-top:0;">
     <li><b>Subfolder not found:</b> the export root needs a folder for the City/Municipality
-        (Region / Province / City-Mun); create it or pick another root.</li>
+        (Region / Province / City-Mun). Answer <b>Yes</b> to create <code>&lt;pppmm&gt;_&lt;citymun&gt;</code>
+        folders in the export root, or pick another root.</li>
     <li><b>Layer greyed out in the EA list:</b> it has no EA number field (a barangay or other layer), or no
         geocode can be worked out from its fields; hover over it to see why. Other columns are not required.</li>
     <li><b>Feature count of &lt;pppmm&gt;_ea2026.gpkg:</b> it holds exactly the EA polygons of the City/Mun in
@@ -569,19 +573,77 @@ POPCEN_COLUMNS = ["geocode", "geographic_name", "geographic_level", "region_code
                   "estimated_number_of_households", "remarks"]
 
 
+def _sheet_rows(path):
+    """Rows (tuples of cell values) of the first sheet of an Excel / CSV file, read once.
+
+    .xlsx is streamed with openpyxl in read-only mode (no full workbook in memory, no second read for the
+    header); .csv / .xls go through pandas."""
+    low = path.lower()
+    if low.endswith(".csv"):
+        yield from pd.read_csv(path, header=None, dtype=str, keep_default_na=False).itertuples(index=False, name=None)
+        return
+    if low.endswith(".xls"):
+        yield from pd.read_excel(path, header=None, dtype=str).itertuples(index=False, name=None)
+        return
+    import openpyxl
+    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    try:
+        yield from wb.worksheets[0].iter_rows(values_only=True)
+    finally:
+        wb.close()
+
+
+def _popcen_text(v):
+    """Cell text like pandas dtype=str gives it (whole numbers without '.0')."""
+    if isinstance(v, float) and v.is_integer():
+        v = int(v)
+    return _cell(v)
+
+
 def read_popcen_file(path):
-    """POPCEN rows of one Excel / CSV file, with the same columns as the original's POPCEN import."""
-    from _coprocessing.ui.dialog import load_popcen_data
-    df = load_popcen_data(path)
-    if df.empty:
-        return []
-    lookup = {str(c).strip().lower().replace(" ", "_").replace("/", "_").replace(".", ""): c for c in df.columns}
+    """POPCEN rows of one Excel / CSV file, with the same columns and header detection as the original's
+    POPCEN import (load_popcen_data), but in one pass over the sheet and only for the columns used."""
+    rows_iter = _sheet_rows(path)
+    head = []
+    header_idx = None
+    for row in rows_iter:
+        head.append(row)
+        s = " ".join(str(v).lower() for v in row if v is not None)
+        if "province_code" in s and "barangay_code" in s:
+            header_idx = len(head) - 1
+            break
+        if len(head) >= 15:
+            break
+    if header_idx is None:  # no recognised header in the first 15 rows: same fallback as the original
+        header_idx = 0
+        if not head:
+            return []
+        data_start = head[1:]
+    else:
+        data_start = []
+    main, cat = head[header_idx], head[header_idx - 1] if header_idx > 0 else ()
+    cols = []
+    for i, m in enumerate(main):
+        m = _popcen_text(m)
+        c = _popcen_text(cat[i]) if i < len(cat) else ""
+        cols.append(m or c or f"Col_{i + 1}")
+    lookup = {}
+    for i, c in enumerate(cols):
+        lookup.setdefault(str(c).strip().lower().replace(" ", "_").replace("/", "_").replace(".", ""), i)
+    idx = {k: lookup.get(k) for k in POPCEN_COLUMNS}
     rows = []
-    for raw in df.to_dict(orient="records"):
-        rec = {k: _cell(raw.get(lookup[k])) if k in lookup else "" for k in POPCEN_COLUMNS}
-        if not rec["geocode"] and rec["province_code"] and rec["barangay_code"]:
-            rec["geocode"] = build_geocode(rec, POPCEN_FIELDS)
+
+    def take(row):
+        rec = {k: (_popcen_text(row[i]) if i is not None and i < len(row) else "") for k, i in idx.items()}
+        if not any(rec.values()):
+            return
+        gc = build_geocode(rec, POPCEN_FIELDS)  # as the original: a stored geocode first, else the codes
+        rec["geocode"] = gc or rec["geocode"]
         rows.append(rec)
+    for row in data_start:
+        take(row)
+    for row in rows_iter:
+        take(row)
     return rows
 
 
@@ -712,14 +774,19 @@ class MemoryStore(POPCENDatabase):
         @contextlib.contextmanager
         def _ctx():
             path = os.path.join(_LOOKUP_DIR, f"gmd_earf_v2_lookup_{os.getpid()}_{id(self)}.sqlite")
-            with contextlib.closing(sqlite3.connect(path)) as conn:
-                for table, rows in (("popcen_records", self.popcen), ("gpkg_records", self.gpkg)):
-                    cols = sorted({k for r in rows for k in r} | {"geocode"})
-                    conn.execute(f"DROP TABLE IF EXISTS {table}")
-                    conn.execute(f"CREATE TABLE {table} ({', '.join(f'[{c}] TEXT' for c in cols)})")
-                    conn.executemany(f"INSERT INTO {table} VALUES ({', '.join('?' * len(cols))})",
-                                     [[str(r.get(c, "") or "") for c in cols] for r in rows])
-                conn.commit()
+            # Built once and reused until the loaded POPCEN / GeoPackage rows change (a load replaces the lists).
+            sig = (id(self.popcen), len(self.popcen), id(self.gpkg), len(self.gpkg))
+            if getattr(self, "_lookup_sig", None) != sig or not os.path.exists(path):
+                self.drop_lookup()
+                with contextlib.closing(sqlite3.connect(path)) as conn:
+                    for table, rows in (("popcen_records", self.popcen), ("gpkg_records", self.gpkg)):
+                        cols = sorted({k for r in rows for k in r} | {"geocode"})
+                        conn.execute(f"CREATE TABLE {table} ({', '.join(f'[{c}] TEXT' for c in cols)})")
+                        conn.executemany(f"INSERT INTO {table} VALUES ({', '.join('?' * len(cols))})",
+                                         [[str(r.get(c, "") or "") for c in cols] for r in rows])
+                        conn.execute(f"CREATE INDEX idx_{table}_gc ON {table} (geocode)")
+                    conn.commit()
+                self._lookup_sig = sig
             saved = {n: getattr(engine, n) for n in ("get_default_db_path", "get_default_gpkg_db_path",
                                                      "get_default_earf_db_path")}
             for n in saved:
@@ -731,12 +798,17 @@ class MemoryStore(POPCENDatabase):
                 for n, fn in saved.items():
                     setattr(engine, n, fn)
                 self.popcen_db_path = self.db_path = self.earf_db_path = self.gpkg_db_path = ""
-                for suffix in ("", "-wal", "-shm", "-journal"):
-                    try:
-                        os.remove(path + suffix)
-                    except OSError:
-                        pass
         return _ctx()
+
+    def drop_lookup(self):
+        """Delete the temporary lookup file (when the sources change and when the window closes)."""
+        path = os.path.join(_LOOKUP_DIR, f"gmd_earf_v2_lookup_{os.getpid()}_{id(self)}.sqlite")
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            try:
+                os.remove(path + suffix)
+            except OSError:
+                pass
+        self._lookup_sig = None
 
     def export_output_summary_to_excel(self, out_excel, search=None, status=None, ea_lifecycle=None,
                                        flag_filter=None, discrepancy_only=False, city_mun=None, metadata=None):
@@ -983,37 +1055,48 @@ def polygon_geocode(attrs):
     return gc if len(gc) >= 8 else ""
 
 
-def city_polygons(sources, code, step=print):
-    """One memory layer with exactly the EA polygons of City/Mun `code` in the loaded EA sources.
-
-    Each polygon's City/Mun comes from its own codes (polygon_geocode), never from the file name.
-    Polygons of other City/Muns and polygons with no usable geocode are left out (the latter are counted
-    and logged). An exact duplicate (same geocode and same geometry, e.g. the same EA in two loaded
-    files) is kept once. The 'geocode' field of the result is the 14-digit code, so the GeoPackage
-    writer reads the right City/Mun. Returns (layer, stats).
-    """
-    from qgis.core import (QgsCoordinateTransform, QgsCoordinateTransformContext, QgsFeature, QgsField,
-                           QgsProject, QgsVectorLayer)
+def text_field(name):
+    """A string QgsField (QMetaType on QGIS 3.38+, where the QVariant form is deprecated)."""
+    from qgis.core import Qgis, QgsField
+    if Qgis.versionInt() >= 33800:
+        from qgis.PyQt.QtCore import QMetaType
+        return QgsField(name, getattr(QMetaType, "QString", None) or QMetaType.Type.QString)
     from qgis.PyQt.QtCore import QVariant
+    return QgsField(name, QVariant.String)
 
+
+def city_polygons(sources, codes, step=print):
+    """Exactly the EA polygons of each City/Mun in `codes`, read from the loaded EA sources in ONE pass.
+
+    Each polygon's City/Mun comes from its own codes (polygon_geocode), never from the file name. Polygons of
+    other City/Muns are left out; polygons with no usable geocode are counted. An exact duplicate (same geocode
+    and same geometry, e.g. the same EA in two loaded files) is kept once. The 'geocode' field of each result
+    layer is the 14-digit code, so the GeoPackage writer reads the right City/Mun.
+
+    Returns ({code: (memory layer, {"kept", "duplicates", "same_shape"})}, no_geocode_count).
+    """
+    from qgis.core import (QgsCoordinateTransform, QgsCoordinateTransformContext, QgsFeature, QgsProject,
+                           QgsVectorLayer)
+    codes = set(codes)
     layers = [lyr for src in sources for lyr in ea_source_layers(src)]
     crs = layers[0].crs() if layers else None
-
     names = []
     for lyr in layers:
         for f in lyr.fields():
             n = f.name()
             if n.lower() not in ("fid", "geocode") and n not in names:
                 names.append(n)
-    out = QgsVectorLayer(f"MultiPolygon?crs={crs.authid() if crs else 'EPSG:4326'}", f"ea_{code}", "memory")
-    if crs is not None and crs.isValid():
-        out.setCrs(crs)
-    prov = out.dataProvider()
-    prov.addAttributes([QgsField("geocode", QVariant.String)] + [QgsField(n, QVariant.String) for n in names])
-    out.updateFields()
 
-    stats = {"kept": 0, "duplicates": 0, "no_geocode": 0, "same_shape": 0}
-    seen, shapes, feats = set(), {}, []
+    out, feats, stats, seen, shapes = {}, {}, {}, {}, {}
+    for code in codes:
+        lyr = QgsVectorLayer(f"MultiPolygon?crs={crs.authid() if crs else 'EPSG:4326'}", f"ea_{code}", "memory")
+        if crs is not None and crs.isValid():
+            lyr.setCrs(crs)
+        lyr.dataProvider().addAttributes([text_field("geocode")] + [text_field(n) for n in names])
+        lyr.updateFields()
+        out[code], feats[code], seen[code], shapes[code] = lyr, [], set(), {}
+        stats[code] = {"kept": 0, "duplicates": 0, "same_shape": 0}
+    no_geocode = 0
     ctx = QgsProject.instance().transformContext() or QgsCoordinateTransformContext()
     for lyr in layers:
         tr = QgsCoordinateTransform(lyr.crs(), crs, ctx) if crs and lyr.crs() != crs else None
@@ -1024,31 +1107,36 @@ def city_polygons(sources, code, step=print):
             attrs = {n: feat[n] for n in fnames}
             gc = polygon_geocode(attrs)
             if not gc:
-                stats["no_geocode"] += 1
+                no_geocode += 1
                 continue
-            if gc[:5] != code:
+            code = gc[:5]
+            if code not in codes:
                 continue
             geom = feat.geometry()
             if tr is not None:
                 geom.transform(tr)
             geom.convertToMultiType()
-            shape = geom.asWkb().data() if hasattr(geom.asWkb(), "data") else bytes(geom.asWkb())
-            if (gc, shape) in seen:
-                stats["duplicates"] += 1
+            wkb = geom.asWkb()
+            shape = wkb.data() if hasattr(wkb, "data") else bytes(wkb)
+            if (gc, shape) in seen[code]:
+                stats[code]["duplicates"] += 1
                 continue
-            seen.add((gc, shape))
-            if shape in shapes and shapes[shape] != gc:
-                stats["same_shape"] += 1
-                step(f"    note: EA {gc} has the same shape as EA {shapes[shape]} (both kept)")
-            shapes.setdefault(shape, gc)
-            f = QgsFeature(out.fields())
+            seen[code].add((gc, shape))
+            if shape in shapes[code] and shapes[code][shape] != gc:
+                stats[code]["same_shape"] += 1
+                step(f"    note: EA {gc} has the same shape as EA {shapes[code][shape]} (both kept)")
+            shapes[code].setdefault(shape, gc)
+            f = QgsFeature(out[code].fields())
             f.setGeometry(geom)
             f.setAttributes([gc] + [None if attrs.get(n) is None or str(attrs.get(n)) == "NULL"
                                     else str(attrs.get(n)) for n in names])
-            feats.append(f)
-    prov.addFeatures(feats)
-    stats["kept"] = len(feats)
-    return out, stats
+            feats[code].append(f)
+    result = {}
+    for code in codes:
+        out[code].dataProvider().addFeatures(feats[code])
+        stats[code]["kept"] = len(feats[code])
+        result[code] = (out[code], stats[code])
+    return result, no_geocode
 
 
 def ea_source_layers(source):
@@ -1167,7 +1255,7 @@ def deliverable_names(code, mun_name):
 def make_dialog_class():
     from qgis.core import QgsApplication, QgsProject, QgsVectorLayer, QgsWkbTypes
     from qgis.PyQt import QtWidgets
-    from qgis.PyQt.QtCore import QEvent, QSize, Qt, QThread, pyqtSignal
+    from qgis.PyQt.QtCore import QEvent, QSize, Qt, QThread, QTimer, pyqtSignal
     from qgis.PyQt.QtGui import QBrush, QColor, QIcon
 
     LAYER_ID_ROLE = Qt.UserRole
@@ -1362,6 +1450,11 @@ def make_dialog_class():
                                       "Replaces the previous match.")
             self.match_btn.clicked.connect(self.run_match)
             lay.addWidget(self.match_btn)
+            self.auto_match_chk = QtWidgets.QCheckBox("Match after loading")
+            self.auto_match_chk.setChecked(str(self.setting("auto_match") or "true").lower() != "false")
+            self.auto_match_chk.setToolTip("Run Match Sources by itself each time a source is loaded.")
+            self.auto_match_chk.toggled.connect(lambda on: self.setting("auto_match", "true" if on else "false"))
+            lay.addWidget(self.auto_match_chk)
             self.match_hint = self._hint("Every geocode found in any source is kept; the status says which "
                                          "sources have it.")
             lay.addWidget(self.match_hint)
@@ -1463,8 +1556,9 @@ def make_dialog_class():
             gf.setContentsMargins(10, 20, 10, 10)
             row = QtWidgets.QHBoxLayout()
             row.addWidget(QtWidgets.QLabel("Export root"))
-            self.export_root = QtWidgets.QLineEdit()
+            self.export_root = QtWidgets.QLineEdit(self.setting("export_root"))
             self.export_root.setPlaceholderText("Folder holding the Region / Province / City-Mun subfolders")
+            self.export_root.editingFinished.connect(lambda: self.setting("export_root", self.root_dir()))
             row.addWidget(self.export_root, 1)
             browse = QtWidgets.QToolButton()
             browse.setText("…")
@@ -1568,6 +1662,7 @@ def make_dialog_class():
             if self.worker is not None and self.worker.isRunning():
                 self.worker.stop = True
                 self.worker.wait(5000)
+            self.db.drop_lookup()
             prj = QgsProject.instance()
             for sig in (prj.layersAdded, prj.layersRemoved):
                 try:
@@ -1593,6 +1688,21 @@ def make_dialog_class():
 
         def root_dir(self):
             return self.export_root.text().strip()
+
+        @staticmethod
+        def setting(key, value=None):
+            """Read (value None) or save a remembered value (last folders, export root, options)."""
+            from qgis.PyQt.QtCore import QSettings
+            st = QSettings()
+            k = f"GMD_COProcessing/earf_post_processing_v2/{key}"
+            if value is None:
+                return st.value(k, "")
+            st.setValue(k, value)
+            return value
+
+        def remember_folder(self, kind, path):
+            if path:
+                self.setting(f"last_folder_{kind}", os.path.dirname(path) if os.path.isfile(path) else path)
 
         def target_folder(self, code, name):
             """The existing export subfolder of one City/Mun, or '' (with the reason logged)."""
@@ -1724,9 +1834,18 @@ def make_dialog_class():
                 self.db.geom_sources = merged
                 self.log(f"EA geometry sources: {len(merged)} (only these are written to <pppmm>_ea2026.gpkg).")
             self.log(f"{what}: {len(rows):,} record(s) loaded.")
-            if self.db.matched:
-                self.log("Sources changed: click Match Sources again to update the list.")
             self.refresh_sources()
+            if self.auto_match_chk.isChecked() and (self.db.earf or self.db.gpkg):
+                self._match_when_free()
+            elif self.db.matched:
+                self.log("Sources changed: click Match Sources again to update the list.")
+
+        def _match_when_free(self):
+            """Run Match Sources as soon as the loading worker has ended."""
+            if self.worker is not None and self.worker.isRunning():
+                QTimer.singleShot(50, self._match_when_free)
+            else:
+                self.run_match()
 
         def _read_job(self, kind, files):
             """Worker job reading POPCEN / EARF Excel files or GeoPackage files into rows."""
@@ -1781,16 +1900,19 @@ def make_dialog_class():
             spec = {"popcen": ("Load 2024 POPCEN files", "Excel / CSV (*.xlsx *.xls *.csv)"),
                     "earf": ("Load Preliminary EARF files", "Excel (*.xlsx *.xls)"),
                     "gpkg": ("Load EA GeoPackages", "GeoPackage (*.gpkg *.sqlite)")}[kind]
-            files, _ = QtWidgets.QFileDialog.getOpenFileNames(self, spec[0], "", spec[1])
+            files, _ = QtWidgets.QFileDialog.getOpenFileNames(self, spec[0], self.setting(f"last_folder_{kind}"),
+                                                              spec[1])
             if files:
+                self.remember_folder(kind, files[0])
                 self._load(kind, [f for f in files if not os.path.basename(f).startswith("~$")], spec[0])
 
         def import_folder(self, kind):
             title = {"popcen": "Load 2024 POPCEN folder", "earf": "Load Preliminary EARF folder",
                      "gpkg": "Load EA GeoPackage folder"}[kind]
-            folder = QtWidgets.QFileDialog.getExistingDirectory(self, title)
+            folder = QtWidgets.QFileDialog.getExistingDirectory(self, title, self.setting(f"last_folder_{kind}"))
             if not folder:
                 return
+            self.remember_folder(kind, folder)
             finder = {"popcen": find_popcen_files_in_folder, "earf": find_earf_files_in_folder,
                       "gpkg": find_gpkg_files_in_folder}[kind]
             self._load(kind, finder(folder, recursive=True), title)
@@ -1958,6 +2080,7 @@ def make_dialog_class():
             folder = QtWidgets.QFileDialog.getExistingDirectory(self, "Export root folder", self.root_dir())
             if folder:
                 self.export_root.setText(folder)
+                self.setting("export_root", folder)
 
         def city_targets(self, what):
             """[(code, name, folder)] for the chosen City/Mun or for every matched one; None if cancelled."""
@@ -1987,6 +2110,19 @@ def make_dialog_class():
             if missing:
                 names = "\n".join(f"• {n} ({c})" for c, n, _ in missing[:8])
                 more = f"\n… and {len(missing) - 8} more" if len(missing) > 8 else ""
+                if QtWidgets.QMessageBox.question(
+                        self, DIALOG_TITLE, f"No subfolder found under\n{self.root_dir()}\nfor:\n{names}{more}\n\n"
+                        f"Create them as <pppmm>_<citymun> folders in the export root?") == QtWidgets.QMessageBox.Yes:
+                    for c, n, _ in missing:
+                        folder = os.path.join(self.root_dir(), f"{c[:5]}_{clean_name(n)}")
+                        try:
+                            os.makedirs(folder, exist_ok=True)
+                        except OSError as err:
+                            self.log(f"Could not create {folder}: {err}")
+                            continue
+                        self.log(f"Created {folder}")
+                        found.append((c, n, folder))
+                    return found or None
                 if not found:
                     QtWidgets.QMessageBox.warning(self, DIALOG_TITLE, f"No subfolder found under\n{self.root_dir()}\nfor:\n"
                                                   f"{names}{more}")
@@ -2042,17 +2178,23 @@ def make_dialog_class():
                     return write(step, prog, stop)
 
             def write(step, prog, stop):
-                done, problems = [], []
+                done, problems, summary = [], [], []
+                polys, no_geocode = {}, 0
+                if "gpkg" in picked:
+                    # every EA polygon is read ONCE here and grouped by City/Mun (the outputs are never sources)
+                    outs = {os.path.normcase(os.path.abspath(os.path.join(f, deliverable_names(c, n)["gpkg"])))
+                            for c, n, f in targets}
+                    sources = [s for s in geom_sources if not (isinstance(s, str) and source_key(s)[0] in outs)]
+                    step(f"Reading the EA polygons of {len(targets)} City/Municipality(ies)…")
+                    polys, no_geocode = city_polygons(sources, [c for c, _, _ in targets], step)
+                    if no_geocode:
+                        step(f"  {no_geocode:,} polygon(s) without a usable geocode skipped.")
                 for i, (c, n, folder) in enumerate(targets):
                     if stop():
                         break
                     names = deliverable_names(c, n)
                     path = {k: os.path.join(folder, names[k]) for k in ("gpkg", "earf", "mis", "pcd")}
                     step(f"[{i + 1}/{len(targets)}] {n} ({c})")
-                    # the output must never be read back as its own geometry source
-                    out_key = os.path.normcase(os.path.abspath(path["gpkg"]))
-                    sources = [s for s in geom_sources
-                               if not (isinstance(s, str) and source_key(s)[0] == out_key)]
 
                     def cb(pct, msg="", i=i):
                         prog(int(100 * (i + pct / 100 * 0.4) / len(targets)))
@@ -2067,15 +2209,13 @@ def make_dialog_class():
                     try:
                         if "gpkg" in picked:
                             # exactly the EA polygons of this City/Mun, found from each polygon's own codes
-                            clean, st = city_polygons(sources, c, step)
+                            clean, st = polys[c]
                             step(f"  {n}: {st['kept']:,} EA polygon(s) of {c} found"
-                                 + (f", {st['duplicates']:,} exact duplicate(s) left out" if st["duplicates"] else "")
-                                 + (f", {st['no_geocode']:,} polygon(s) without a geocode skipped"
-                                    if st["no_geocode"] else ""))
+                                 + (f", {st['duplicates']:,} exact duplicate(s) left out" if st["duplicates"] else ""))
                             if not st["kept"]:
                                 why = (f"no EA polygons of {c} in the loaded EA GeoPackages (looked in geocode, "
                                        f"ea_geocode, bgy_geocode + ean and the province / city-mun / barangay "
-                                       f"codes; {st['no_geocode']:,} polygon(s) had no usable geocode)")
+                                       f"codes; {no_geocode:,} polygon(s) had no usable geocode)")
                                 step(f"  {n}: NOT exported: {why}.")
                                 problems.append(f"{n} ({c}): {why}")
                                 continue
@@ -2120,7 +2260,18 @@ def make_dialog_class():
                     written = [names[k] for k in picked if os.path.exists(path[k])]
                     step(f"  {n}: {cnt:,} record(s), {geom:,} with geometry → {folder}: {', '.join(written)}")
                     done.append((c, n, folder, gp))
+                    st = polys.get(c, (None, {}))[1]
+                    summary.append(f"  {c}  {n}: {cnt:,} EA(s)"
+                                   + (f", {st.get('duplicates', 0):,} duplicate(s) left out" if st.get("duplicates") else "")
+                                   + f", {len(written)} file(s)")
                 prog(100)
+                step("Summary:")
+                for line in summary:
+                    step(line)
+                for p_ in problems:
+                    step(f"  NOT exported: {p_}")
+                if no_geocode:
+                    step(f"  {no_geocode:,} polygon(s) without a usable geocode were skipped.")
                 return done, problems
 
             def finished(result):
