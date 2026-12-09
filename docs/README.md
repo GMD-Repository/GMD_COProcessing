@@ -19,6 +19,7 @@ to your data (the rules, thresholds and matching keys it uses).
 | [EARF Post-Processing](tools/earf_post_processing.md) | `earf_post_processing.py` | Matches POPCEN, Preliminary EARF and EA GeoPackages on geocode and exports the final deliverables |
 | [EARF Post-Processing (v2)](tools/earf_post_processing_v2.md) | `earf_post_processing_v2.py` | Same matching and deliverables as EARF Post-Processing, without a database (sources read from the files / layers into memory), in the house window layout |
 | [\[TEST\] EARF Inconsistency Checks](tools/test_earf_inconsistency.md) | `test_earf_inconsistency.py` | **Test.** Checks the EA GeoPackage and Preliminary EARF (against the 2024 household worksheet), fixes what the Recommended Actions allow (GeoPackage edit session, EARF `_fixed` copy) and writes the two List of Inconsistencies workbooks |
+| [\[TEST\] EARF Post Inconsistency Checks](tools/test_earf_post_inconsistency_checks.md) | `test_earf_post_inconsistency_checks.py` | **Test.** Same checks as EARF Inconsistency Checks, run on the EA GeoPackage, the PCD EARF, the Final EARF and the MIS EARF (2024 reference: the Final EARF's Reconciliation Log); one List of Inconsistencies workbook per input |
 
 ## Recommended order for MBIs
 
