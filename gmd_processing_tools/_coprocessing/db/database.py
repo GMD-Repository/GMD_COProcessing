@@ -6123,16 +6123,16 @@ class POPCENDatabase:
                 cur.execute(f"SELECT COUNT(*) FROM matched_records {where_cm}", params_cm)
                 kpis["total_geocodes"] = cur.fetchone()[0]
 
-                cur.execute(f"SELECT COUNT(*) FROM matched_records {_and("match_status = 'MATCHED_ALL'")}", params_cm)
+                cur.execute(f"""SELECT COUNT(*) FROM matched_records {_and("match_status = 'MATCHED_ALL'")}""", params_cm)
                 kpis["matched_all"] = cur.fetchone()[0]
 
-                cur.execute(f"SELECT COUNT(*) FROM matched_records {_and("match_status = 'UNMATCHED_POPCEN_GPKG'")}", params_cm)
+                cur.execute(f"""SELECT COUNT(*) FROM matched_records {_and("match_status = 'UNMATCHED_POPCEN_GPKG'")}""", params_cm)
                 kpis["popcen_gpkg"] = cur.fetchone()[0]
 
-                cur.execute(f"SELECT COUNT(*) FROM matched_records {_and("match_status = 'UNMATCHED_POPCEN_EARF'")}", params_cm)
+                cur.execute(f"""SELECT COUNT(*) FROM matched_records {_and("match_status = 'UNMATCHED_POPCEN_EARF'")}""", params_cm)
                 kpis["popcen_earf"] = cur.fetchone()[0]
 
-                cur.execute(f"SELECT COUNT(*) FROM matched_records {_and("match_status = 'UNMATCHED_GPKG_EARF'")}", params_cm)
+                cur.execute(f"""SELECT COUNT(*) FROM matched_records {_and("match_status = 'UNMATCHED_GPKG_EARF'")}""", params_cm)
                 kpis["gpkg_earf"] = cur.fetchone()[0]
 
                 cur.execute(f"""
@@ -6153,7 +6153,7 @@ class POPCENDatabase:
                 """, params_cm)
                 kpis["hh_diffs"] = cur.fetchone()[0]
 
-                cur.execute(f"SELECT COUNT(*) FROM matched_records {_and("has_geometry = 1")}", params_cm)
+                cur.execute(f"""SELECT COUNT(*) FROM matched_records {_and("has_geometry = 1")}""", params_cm)
                 kpis["with_geom"] = cur.fetchone()[0]
         except Exception:
             pass

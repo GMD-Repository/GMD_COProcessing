@@ -95,10 +95,23 @@ the Log. At the end, the Log lists each City/Mun with its EA count, duplicates l
 what was not exported.
 
 The export uses the **Show** and **EA Type** filters and the search text. The writers look up region, province,
-City/Mun and barangay names in the loaded POPCEN and GeoPackage rows. While an export runs, these rows are kept in
-a temporary file in the system temp folder. It is built once, rebuilt only when the POPCEN or EA rows change,
-and deleted when the window closes. The GeoPackage attribute schema is the
+City/Mun and barangay names in the loaded POPCEN and GeoPackage rows. The GeoPackage attribute schema is the
 same as in [EARF Post-Processing](earf_post_processing.md#official-geopackage-attribute-schema-20-fields).
+
+**Rules of the GeoPackage writer.** Nothing is renumbered, invented or dropped without being listed in
+`<pppmm>_export_issues.csv` (columns `issue`, `ea_geocode`, `map_uuid`, `detail`), written next to the deliverables
+when there is something to fix and removed when a later export finds nothing:
+
+| Issue | What the writer did |
+|---|---|
+| `DUPLICATE_EA_GEOCODE` | Two EAs end with the same final code. Both are written with that code (the Excel files keep both rows); fix the codes in the EARF or the EA layer. Earlier versions renumbered the second EA to the next free `NNN000` code without telling. |
+| `NO_REGION_CODE` | No `region_code` in the EA layer (`region_code`, `reg_code` or `regcode`), in a 16-digit geocode, or in the loaded POPCEN province. Written empty; load the province's POPCEN file. |
+| `GEOMETRY_REPAIRED` | An invalid polygon was repaired with QGIS *make valid* (Structure method); the area change is given. |
+| `INVALID_GEOMETRY_NOT_REPAIRED` | The repair would change the area by more than 1 % or not give a valid polygon, so the original polygon was written. Fix it in the EA layer. |
+| `OTHER_CITY_MUN` | The polygon's barangay code is in another City/Mun; it is not written to this GeoPackage. |
+
+The output is always in EPSG:4326, and a `map_uuid` that is missing or already used gets an id derived from the
+source uuid and the EA geocode, so exporting the same inputs again gives the same ids.
 
 ## Troubleshooting
 
