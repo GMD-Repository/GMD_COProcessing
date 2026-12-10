@@ -280,8 +280,9 @@ def prepare(root, scale=None):
             b.setFixedHeight(scale_px(int(b.property("h") or HEIGHT_BUTTON), scale))
     for c in root.findChildren(QComboBox):
         c.setItemDelegate(QStyledItemDelegate(c))  # without it ::item rules are ignored
-    for v in root.findChildren(QTableView):  # row lines come from the stylesheet; the grid would double them
+    for v in root.findChildren(QTableView):  # no grid; alternating rows separate them
         v.setShowGrid(False)
+        v.setAlternatingRowColors(True)
         v.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         v.verticalHeader().setDefaultSectionSize(scale_px(HEIGHT_ROW, scale))
         v.horizontalHeader().setHighlightSections(False)
@@ -445,11 +446,9 @@ QTabWidget QListWidget, QTabWidget QListView, QTabWidget QTreeView, QTabWidget Q
 QTabWidget QTableView, QTabWidget QTextBrowser {{ background: transparent; border: none; border-radius: 0; }}
 
 QTableWidget, QTableView {{ background: {t['surface_raised']}; border: 1px solid {t['border_default']}; border-radius: {RADIUS_CONTROL}px;
-  font-size: {FONT_BODY}px; color: {t['text_primary']}; outline: none;
+  font-size: {FONT_BODY}px; color: {t['text_primary']}; outline: none; alternate-background-color: {t['surface_sunk']};
   selection-background-color: {t['accent_tint_on']}; selection-color: {t['text_primary']}; }}
-QTableView::item {{ padding: 0 8px; border: none; border-bottom: 1px solid {t['border_default']}; }}
-QTableView::item:hover {{ background: {t['surface_hover']}; }}
-QTableView::item:selected {{ background: {t['accent_tint_on']}; color: {t['text_primary']}; }}
+/* no QTableView::item rules: any of them makes Qt ignore cell colours set in code (status, class) */
 QHeaderView {{ background: transparent; border: none; }}
 QHeaderView::section {{ background: transparent; color: {t['text_secondary']}; border: none;
   border-bottom: 1px solid {t['border_strong']}; padding: 4px 8px; font-size: {FONT_HINT}px; font-weight: {wm}; }}

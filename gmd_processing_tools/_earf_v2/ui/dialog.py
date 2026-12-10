@@ -44,7 +44,9 @@ from ..readers import gpkg_rows_from_frame, read_earf_file, read_popcen_file
 from ..store import MemoryStore
 from .help import HELP_HTML
 from .icons import icon as lucide_icon, icon_file, set_icons
-from .style import (TOKENS, font_scale, is_dark, keyboard_rings, repolish, scale_px, styled_popups, themed_help,
+from .widgets import Spinner
+from .style import (TOKENS, font_scale, is_dark, keyboard_rings, quiet_tables, repolish, scale_px, styled_popups,
+                    themed_help,
                     window_qss)
 
 # Window icon: gmd_processing_tools/ + the tool script's TOOL_ICON
@@ -171,6 +173,7 @@ def make_dialog_class():
             QgsProject.instance().layersRemoved.connect(self.fill_layers)
             keyboard_rings(self)
             styled_popups(self)
+            quiet_tables(self, SCALE)
             self.apply_theme()
             self.refresh_sources()
             self.refresh_citymuns()
@@ -275,22 +278,37 @@ def make_dialog_class():
             lay.addWidget(self.match_hint)
             ll.addWidget(box)
 
-            row = QtWidgets.QHBoxLayout()
+            run_row = QtWidgets.QHBoxLayout()
             self.clear_btn = button("Clear", 32, "eraser")
             self.clear_btn.setToolTip("Empty the matched list and the log (the loaded sources are kept).")
             self.clear_btn.clicked.connect(self.clear_all)
             self.stop_btn = button("Stop", 32, "circle-stop", "danger")
             self.stop_btn.setEnabled(False)
             self.stop_btn.clicked.connect(self.stop)
-            row.addWidget(self.clear_btn)
-            row.addWidget(self.stop_btn)
-            ll.addLayout(row)
+            run_row.addWidget(self.clear_btn)
+            run_row.addWidget(self.stop_btn)
+
+            # Status: what is running and which step (or the last result), the percent, then the bar
+            status = QtWidgets.QVBoxLayout()
+            status.setSpacing(6)
+            line = QtWidgets.QHBoxLayout()
+            line.setSpacing(8)
+            self.spinner = Spinner(scale_px(14, SCALE))
+            self.status_text = QtWidgets.QLabel("Ready.")
+            self.status_text.setObjectName("statusText")
+            self.status_text.setMinimumWidth(10)  # elided by set_status, so a long step never widens the column
+            self.status_pct = QtWidgets.QLabel("")
+            self.status_pct.setObjectName("statusMeta")
+            line.addWidget(self.spinner)
+            line.addWidget(self.status_text, 1)
+            line.addWidget(self.status_pct)
+            status.addLayout(line)
             self.progress = QtWidgets.QProgressBar()
             self.progress.setTextVisible(False)
             self.progress.setRange(0, 100)
             self.progress.setValue(0)
-            self.progress.setFixedHeight(8)
-            ll.addWidget(self.progress)
+            self.progress.setFixedHeight(scale_px(4, SCALE))
+            status.addWidget(self.progress)
             left.setMinimumHeight(620)
             scroll = QtWidgets.QScrollArea()
             scroll.setObjectName("side")
@@ -428,7 +446,15 @@ def make_dialog_class():
             self.log_view.setFixedHeight(scale_px(130, SCALE))
             rl.addWidget(self.log_view)
 
-            outer.addWidget(scroll)
+            # Run status and Stop stay below the scrolling inputs, so they are always in view while a job runs
+            left_col = QtWidgets.QWidget()
+            lc = QtWidgets.QVBoxLayout(left_col)
+            lc.setContentsMargins(0, 0, 18, 0)  # 18: line up with the cards beside the scroll bar
+            lc.setSpacing(8)
+            lc.addWidget(scroll, 1)
+            lc.addLayout(status)
+            lc.addLayout(run_row)
+            outer.addWidget(left_col)
             outer.addWidget(right, 1)
             return tab
 
@@ -541,8 +567,23 @@ def make_dialog_class():
             self.action_group.setEnabled(not on)
             self.clear_btn.setEnabled(not on)
             self.stop_btn.setEnabled(on)
+            (self.spinner.start if on else self.spinner.stop)()
             if not on:
                 self.progress.setValue(0)
+                self.status_pct.setText("")
+
+        def set_status(self, text, state=""):
+            """One line above the run buttons: the task and step while busy, the outcome afterwards."""
+            fm = self.status_text.fontMetrics()
+            self.status_text.setText(fm.elidedText(text, Qt.ElideRight, max(60, self.status_text.width())))
+            self.status_text.setToolTip(text)
+            self.status_text.setProperty("state", state)
+            repolish(self.status_text)
+
+        def set_pct(self, p):
+            p = max(0, min(100, int(p)))
+            self.progress.setValue(p)
+            self.status_pct.setText(f"{p} %")
 
         def start(self, title, job, finished):
             """Run job in a worker; finished(result) runs on success."""
@@ -551,21 +592,27 @@ def make_dialog_class():
                 return
             self.log(f"{title}…")
             self.busy(True)
+            self.set_status(f"{title}…")
+            self.set_pct(0)
             t0 = time.time()
             self.worker = Worker(job)
             self.worker.line.connect(self.log)
-            self.worker.pct.connect(lambda p: self.progress.setValue(max(0, min(100, int(p)))))
+            self.worker.line.connect(lambda msg: self.set_status(f"{title}: {msg.strip()}"))
+            self.worker.pct.connect(self.set_pct)
 
             def _done(result, err):
                 self.busy(False)
                 if err:
                     self.log(f"{title} failed: {err}")
+                    self.set_status(f"{title} failed.", "error")
                     QtWidgets.QMessageBox.critical(self, DIALOG_TITLE, f"{title} failed:\n{err}")
                     return
                 if self.worker.stop:
                     self.log(f"{title} stopped.")
+                    self.set_status(f"{title} stopped.")
                     return
                 self.log(f"{title} done in {time.time() - t0:.1f} s.")
+                self.set_status(f"{title} done in {time.time() - t0:.1f} s.", "ok")
                 finished(result)
 
             self.worker.done.connect(_done)

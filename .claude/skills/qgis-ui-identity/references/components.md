@@ -403,15 +403,12 @@ QTabWidget QTableView, QTabWidget QTextBrowser { background: transparent; border
 
 ## Tables and read-only text
 
-Tables use row lines, not a grid, and a quiet header:
+Tables use alternating rows, not a grid, and a quiet header:
 
 ```css
 QTableWidget, QTableView { background: {surface_raised}; border: 1px solid {border_default}; border-radius: {RADIUS_CONTROL}px;
-  font-size: {FONT_BODY}px; color: {text_primary}; outline: none;
+  font-size: {FONT_BODY}px; color: {text_primary}; outline: none; alternate-background-color: {surface_sunk};
   selection-background-color: {accent_tint_on}; selection-color: {text_primary}; }
-QTableView::item { padding: 0 8px; border: none; border-bottom: 1px solid {border_default}; }
-QTableView::item:hover { background: {surface_hover}; }
-QTableView::item:selected { background: {accent_tint_on}; color: {text_primary}; }
 QHeaderView { background: transparent; border: none; }
 QHeaderView::section { background: transparent; color: {text_secondary}; border: none;
   border-bottom: 1px solid {border_strong}; padding: 4px 8px; font-size: {FONT_HINT}px; font-weight: {WEIGHT_MEDIUM}; }
@@ -419,10 +416,12 @@ QTableCornerButton::section { background: transparent; border: none; border-bott
 ```
 
 In code (`ui_kit.prepare()` does this):
-- `setShowGrid(False)`, since the row lines replace the grid;
+- `setShowGrid(False)` and `setAlternatingRowColors(True)`;
 - row height 28 (`verticalHeader().setDefaultSectionSize`);
 - headers left-aligned, matching the cells;
 - `setHighlightSections(False)`.
+
+**No `QTableView::item` rules.** Any `::item` rule, even just a border or a `:selected` state, makes Qt ignore the cell colours set in code (`setBackground`, `BackgroundRole`). That silently removes status or class colour coding. Use the table-level `selection-*` and `alternate-background-color` properties instead. If thin row lines are a must, draw them in a `QStyledItemDelegate`.
 
 Design rules:
 - Hide the vertical header unless row numbers mean something.

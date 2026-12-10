@@ -10,9 +10,10 @@ Interactive inspection and audit workspace for municipal deliverables
 
 import os
 import csv
+import time
 from typing import Dict, List, Tuple, Set, Any, Optional, Callable
 
-from qgis.PyQt.QtCore import Qt, QThread, pyqtSignal
+from qgis.PyQt.QtCore import Qt, QThread, QTimer, pyqtSignal
 from qgis.PyQt.QtGui import QColor, QIcon
 from qgis.PyQt.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QTableWidget,
@@ -22,7 +23,9 @@ from qgis.PyQt.QtWidgets import (
 
 from ..core.output_qa import OutputQAEvaluator, AUDIT_RULES
 from .icons import icon as lucide_icon, icon_file, set_icons
-from .style import TOKENS, font_scale, is_dark, keyboard_rings, scale_px, styled_popups, window_qss
+from .style import (TOKENS, font_scale, is_dark, keyboard_rings, quiet_tables, repolish, scale_px, styled_popups,
+                    window_qss)
+from .widgets import Spinner
 
 
 class QAEvaluationWorker(QThread):
@@ -146,15 +149,36 @@ class DeliverablesReviewDialog(QDialog):
 
         main_layout.addLayout(kpi_layout)
 
-        # Progress bar during audit
+        # Status: spinner, what is running (or the last result), elapsed time, then the bar.
+        # The evaluator reports no percentage, so the bar is indeterminate while running, never a made-up %.
+        status_layout = QVBoxLayout()
+        status_layout.setSpacing(6)
+        status_line = QHBoxLayout()
+        status_line.setSpacing(8)
+        self.spinner = Spinner(scale_px(14, self.scale))
+        self.lbl_run_status = QLabel("Ready.")
+        self.lbl_run_status.setObjectName("statusText")
+        self.lbl_run_elapsed = QLabel("")
+        self.lbl_run_elapsed.setObjectName("statusMeta")
+        status_line.addWidget(self.spinner)
+        status_line.addWidget(self.lbl_run_status, 1)
+        status_line.addWidget(self.lbl_run_elapsed)
+        status_layout.addLayout(status_line)
         self.progress_bar = QProgressBar()
-        self.progress_bar.setRange(0, 0)
-        self.progress_bar.setFixedHeight(5)
+        self.progress_bar.setRange(0, 1)
+        self.progress_bar.setValue(0)
+        self.progress_bar.setFixedHeight(scale_px(4, self.scale))
         self.progress_bar.setTextVisible(False)
-        main_layout.addWidget(self.progress_bar)
+        status_layout.addWidget(self.progress_bar)
+        main_layout.addLayout(status_layout)
+        self._run_t0 = 0.0
+        self._elapsed_timer = QTimer(self)
+        self._elapsed_timer.setInterval(1000)
+        self._elapsed_timer.timeout.connect(self._tick_elapsed)
 
         # 3. Primary Review Tabs
         self.tab_widget = QTabWidget()
+        self.tab_widget.setProperty("frame", "card")  # the pane is each table's only frame
 
         # Tab 1: 25-Rule Checklist
         self.tab_checklist = QWidget()
@@ -199,6 +223,7 @@ class DeliverablesReviewDialog(QDialog):
         main_layout.addLayout(footer_layout)
         keyboard_rings(self)
         styled_popups(self)
+        quiet_tables(self, self.scale)
         set_icons(self, self.t, scale_px(16, self.scale))
         for i, name in enumerate(("list-checks", "git-compare", "list-tree")):
             self.tab_widget.setTabIcon(i, lucide_icon(name, self.t["text2"], self.t["text3"], 16))
@@ -327,8 +352,28 @@ class DeliverablesReviewDialog(QDialog):
     # -------------------------------------------------------------
     # Evaluation Execution & Signal Handlers
     # -------------------------------------------------------------
+    def _set_running(self, running, text, state=""):
+        """Spinner, indeterminate bar and elapsed time while the audit runs; the outcome afterwards."""
+        (self.spinner.start if running else self.spinner.stop)()
+        self.progress_bar.setRange(0, 0 if running else 1)
+        self.progress_bar.setValue(0)
+        if running:
+            self._run_t0 = time.time()
+            self.lbl_run_elapsed.setText("0 s")
+            self._elapsed_timer.start()
+        else:
+            self._elapsed_timer.stop()
+            if self._run_t0:
+                self.lbl_run_elapsed.setText(f"{time.time() - self._run_t0:.1f} s")
+        self.lbl_run_status.setText(text)
+        self.lbl_run_status.setProperty("state", state)
+        repolish(self.lbl_run_status)
+
+    def _tick_elapsed(self):
+        self.lbl_run_elapsed.setText(f"{int(time.time() - self._run_t0)} s")
+
     def _start_evaluation(self):
-        self.progress_bar.setVisible(True)
+        self._set_running(True, "Auditing deliverables…")
         self.btn_rerun.setEnabled(False)
         if hasattr(self, "btn_qa_stop"):
             self.btn_qa_stop.setEnabled(True)
@@ -353,14 +398,14 @@ class DeliverablesReviewDialog(QDialog):
         if hasattr(self, "btn_qa_stop"):
             self.btn_qa_stop.setEnabled(False)
         self.btn_rerun.setEnabled(True)
-        self.progress_bar.setVisible(False)
+        self._set_running(False, "Audit stopped.")
         self.lbl_kpi_status.setText("STOPPED")
         self._set_status_colour("danger")
         self.lbl_kpi_status_sub.setText("Cancelled by user")
         self.lbl_footer_status.setText("QA audit stopped by user.")
 
     def _on_evaluation_finished(self, summary: Dict[str, Any]):
-        self.progress_bar.setVisible(False)
+        self._set_running(False, "Audit finished.", "ok")
         self.btn_rerun.setEnabled(True)
         if hasattr(self, "btn_qa_stop"):
             self.btn_qa_stop.setEnabled(False)
@@ -419,7 +464,8 @@ class DeliverablesReviewDialog(QDialog):
         self._populate_rollups_table()
 
     def _on_evaluation_error(self, err_msg: str):
-        self.progress_bar.setVisible(False)
+        stopped = err_msg == "Evaluation cancelled by user."
+        self._set_running(False, "Audit stopped." if stopped else "Audit failed.", "" if stopped else "error")
         self.btn_rerun.setEnabled(True)
         if hasattr(self, "btn_qa_stop"):
             self.btn_qa_stop.setEnabled(False)

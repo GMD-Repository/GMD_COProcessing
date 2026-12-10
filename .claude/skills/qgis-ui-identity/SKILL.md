@@ -182,6 +182,8 @@ The full recipes are in [components.md](references/components.md). The rules tha
 - **Drop-down rows:** `QComboBox QAbstractItemView::item` rules are ignored by the default combo delegate. Set `QStyledItemDelegate` on each combo after building the window. The chevron must be an image file: write PNGs per colour to a temp folder and use forward slashes.
 - **`&` in button text** is a mnemonic. "Fix & Export" shows as "Fix _Export". Write `&&`.
 - **Layout spacing:** a `QGridLayout` with different horizontal and vertical spacing reports `spacing() == -1`, and layouts nested in it then fall back to a style default that the stylesheet shrinks to almost nothing. Call `setSpacing()` on every layout (4 / 8 / 12).
+- **`QTableView::item` rules drop cell colours:** any `::item` rule makes Qt ignore colours set on cells in code, which silently removes status colour coding. Style tables at table level only (alternating rows, `selection-*`).
+- **Run status must stay in view:** put progress, status text and Stop outside a scrolling input column, or they scroll away while a job runs.
 - **Frames inside rounded containers:** a list, table or browser with its own border, radius or background inside a rounded card or tab pane shows square corners and double borders. One frame per area: the container draws it, and the children are transparent and borderless.
 - **A widget's own `setStyleSheet("background: …")`** replaces the window's rules for that widget, so its radius and padding are lost. Give per-widget sheets the whole rule (see `ui_kit.tag()`), or use properties instead.
 - **Hard-coded `QFont("Segoe UI", n)`** ignores the host font. Style by object name or property instead.

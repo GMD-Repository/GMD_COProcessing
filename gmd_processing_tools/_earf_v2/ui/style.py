@@ -96,6 +96,19 @@ def styled_popups(root):
         combo.setItemDelegate(QStyledItemDelegate(combo))
 
 
+def quiet_tables(root, scale=1.0):
+    """Tables: no grid, alternating rows to separate them, 28 px rows and left-aligned headers."""
+    from qgis.PyQt.QtCore import Qt
+    from qgis.PyQt.QtWidgets import QTableView
+
+    for v in root.findChildren(QTableView):
+        v.setShowGrid(False)
+        v.setAlternatingRowColors(True)
+        v.verticalHeader().setDefaultSectionSize(scale_px(28, scale))
+        v.horizontalHeader().setHighlightSections(False)
+        v.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+
+
 def keyboard_rings(root):
     """Buttons take focus from the keyboard only, so the focus ring never shows after a mouse click."""
     from qgis.PyQt.QtCore import Qt
@@ -198,26 +211,34 @@ def window_qss(t, scale=1.0, chevron=None, chevron_off=None):
     }}
     QLineEdit:focus {{ border: 2px solid {t['accent_text']}; padding: 3px 7px; }}
 
-    QTabWidget::pane {{ border: 1px solid {t['border']}; border-radius: 12px; background: {t['raised']}; top: -1px; }}
+    QTabWidget::tab-bar {{ left: 0; }}
+    QTabBar {{ qproperty-drawBase: 0; }}
     QTabBar::tab {{
-        background: transparent; color: {t['text2']}; min-width: 160px;
-        padding: 8px 16px; margin-right: 4px; border: none; border-bottom: 2px solid transparent;
+        background: transparent; color: {t['text2']};
+        padding: 6px 10px; margin-right: 4px; border: none; border-bottom: 2px solid transparent;
     }}
-    QTabBar::tab:hover:!selected {{ color: {t['text']}; background: {t['hover']}; border-radius: 8px; }}
-    QTabBar::tab:selected {{ color: {t['text']}; border-bottom: 2px solid {t['accent']}; }}
+    QTabBar::tab:hover:!selected {{ color: {t['text']}; border-bottom-color: {t['border_strong']}; }}
+    QTabBar::tab:selected {{ color: {t['text']}; border-bottom-color: {t['accent']}; }}
+    QTabWidget::pane {{ border: 1px solid {t['border']}; border-radius: 12px; background: {t['raised']}; margin-top: 6px; }}
+    /* a pane holding one table: the pane is the only frame, so the table drops its own */
+    QTabWidget[frame="card"]::pane {{ padding: 4px; }}
+    QTabWidget[frame="card"] QTableWidget {{ background: transparent; border: none; border-radius: 0; }}
 
     QTableWidget, QListWidget {{
         background: {t['raised']}; alternate-background-color: {t['sunk']}; color: {t['text']};
-        border: 1px solid {t['border']}; border-radius: 8px; gridline-color: {t['border']};
+        border: 1px solid {t['border']}; border-radius: 8px;
         selection-background-color: {t['accent_tint_on']}; selection-color: {t['text']}; outline: 0;
     }}
+    /* no QTableView::item rules: any of them makes Qt drop the cell colours set in code (match status) */
     QListWidget::item {{ padding: 3px 4px; }}
     QListWidget::item:hover {{ background: {t['hover']}; }}
+    QHeaderView {{ background: transparent; border: none; }}
     QHeaderView::section {{
-        background: {t['sunk']}; color: {t['text2']}; font-size: 11px; font-weight: 600;
-        border: none; border-right: 1px solid {t['border']}; border-bottom: 1px solid {t['border']}; padding: 4px 6px;
+        background: transparent; color: {t['text2']}; font-size: 11px; font-weight: 600;
+        border: none; border-bottom: 1px solid {t['border_strong']}; padding: 4px 6px;
     }}
-    QTableCornerButton::section {{ background: {t['sunk']}; border: none; }}
+    QHeaderView::section:hover {{ color: {t['text']}; }}
+    QTableCornerButton::section {{ background: transparent; border: none; border-bottom: 1px solid {t['border_strong']}; }}
 
     QPlainTextEdit#log {{
         background: {t['sunk']}; color: {t['text']}; border: 1px solid {t['border']}; border-radius: 8px;
@@ -227,8 +248,12 @@ def window_qss(t, scale=1.0, chevron=None, chevron_off=None):
         background: {t['raised']}; color: {t['text']}; border: none; border-radius: 12px; padding: 12px;
         font-size: 13px;
     }}
-    QProgressBar {{ background: {t['field']}; border: none; border-radius: 4px; }}
-    QProgressBar::chunk {{ background: {t['accent']}; border-radius: 4px; }}
+    QProgressBar {{ background: rgba(128, 128, 128, 0.18); border: none; border-radius: 2px; }}
+    QProgressBar::chunk {{ background: {t['accent']}; border-radius: 2px; }}
+    QLabel#statusText {{ color: {t['text2']}; font-size: 12px; font-weight: 600; }}
+    QLabel#statusText[state="error"] {{ color: {t['danger']}; }}
+    QLabel#statusText[state="ok"] {{ color: {t['success']}; }}
+    QLabel#statusMeta {{ color: {t['text3']}; font-size: 11px; }}
 
     QScrollBar:vertical {{ background: transparent; width: 8px; margin: 0; border: none; }}
     QScrollBar:horizontal {{ background: transparent; height: 8px; margin: 0; border: none; }}
