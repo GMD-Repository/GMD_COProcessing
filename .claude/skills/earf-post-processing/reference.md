@@ -17,7 +17,7 @@ rows via `_earf_v2/db/lookups.py`, unreached DB code removed, recode / reproject
 |---|---|
 | 21–38, 2401–2430 | `earf_post_processing_v2.py`: `TOOL_*`, `sys.path`, purge of `_coprocessing*` + `_earf_v2*`, `show_dialog` |
 | 75–116, 1241–1251 | `config.py`: choices, window texts, `clean_name`, `deliverable_names` |
-| 117–281 | `ui/help.py`: `GRP_STYLE`, `THEMES`, `HELP_DARK_SWAPS`, `HELP_HTML` |
+| 117–281 | `ui/help.py`: `HELP_HTML`. The window styles were replaced by `ui/style.py` (`TOKENS` light/dark, `window_qss`, `themed_help`; qgis-ui-identity design), also used by `ui/qa_dialog.py` |
 | 292–296, 1030–1055 | `geocode.py`: `_ean6`, `norm_geocode`, `polygon_geocode` |
 | 285–289, 299–559 | `matching.py`: helpers + `match_sources` |
 | 563–745 | `readers.py` |

@@ -20,7 +20,7 @@ How to run:
 # Menu / panel entry (read by the GMD CO Processing plugin)
 TOOL_NAME = "EARF Post-Processing (v2)"
 TOOL_GROUP = "EA Tools"
-TOOL_ICON = "icons/earf_post_processing.svg"
+TOOL_ICON = "icons/earf_post_processing_v2.svg"
 
 import os
 import sys

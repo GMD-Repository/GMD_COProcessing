@@ -1,69 +1,7 @@
 # -*- coding: utf-8 -*-
-"""Window styles, light / dark themes and the Help tab text."""
+"""The Help tab text (colours and the window stylesheet are in style.py)."""
 
-GRP_STYLE = ("QGroupBox { font-weight:600; margin-top:6px; } "
-             "QGroupBox::title { subcontrol-origin:margin; left:8px; }")
-
-# Light / dark palettes (same values as the MBI EA Selector)
-THEMES = {
-    False: {
-        "title": "#2C3E50", "sub": "#7F8C8D", "line": "#BDC3C7", "hint": "#455a64", "summary": "#37474f",
-        "log": ("background: #FFFFFF; color: #1F2937; font-family: Consolas, monospace; "
-                "font-size: 11px; border: 1px solid #BDC3C7;"),
-        "table": "",
-        "list": """
-            QListWidget { border: 1px solid #b0bec5; outline: 0; }
-            QListWidget::item { padding: 3px 4px; }
-            QListWidget::indicator:checked { background-color: #1565c0; border: 1px solid #1565c0; }
-        """,
-        "tabs": """
-            QTabBar::tab {
-                font-weight: bold; font-size: 12px; min-width: 180px; padding: 10px 24px;
-                margin-right: 2px; background-color: #EAEDED; color: #2C3E50;
-                border-top-left-radius: 4px; border-top-right-radius: 4px;
-            }
-            QTabBar::tab:selected { background-color: #FFFFFF; color: #2980B9; border-bottom: 3px solid #3498DB; }
-            QTabBar::tab:hover:!selected { background-color: #D5D8DC; }
-            QTabWidget::pane { border: 1px solid #BDC3C7; }
-        """,
-        "help": ("QTextBrowser { background-color: #ffffff; color: #1f2937; font-size: 12px;"
-                 " border: 1px solid #d1d5db; border-radius: 4px; padding: 8px; }"),
-    },
-    True: {
-        "title": "#ECEFF1", "sub": "#B0BEC5", "line": "#455A64", "hint": "#B0BEC5", "summary": "#ECEFF1",
-        "log": ("background: #1E2327; color: #ECEFF1; font-family: Consolas, monospace; "
-                "font-size: 11px; border: 1px solid #37474F;"),
-        "table": """
-            QTableWidget { background-color: #263238; alternate-background-color: #1E2327;
-                           color: #ECEFF1; selection-background-color: #1976D2;
-                           selection-color: white; gridline-color: #37474F; }
-            QHeaderView::section { background-color: #37474F; color: #ECEFF1;
-                                   border: 1px solid #455A64; padding: 4px; }
-            QTableCornerButton::section { background-color: #37474F; }
-        """,
-        "list": """
-            QListWidget { border: 1px solid #455A64; border-radius: 4px; outline: 0;
-                          background-color: #263238; alternate-background-color: #1E2327; color: #ECEFF1; }
-            QListWidget::item { padding: 3px 4px; }
-            QListWidget::item:hover { background-color: #37474F; }
-        """,
-        "tabs": """
-            QTabBar::tab {
-                font-weight: bold; font-size: 12px; min-width: 180px; padding: 10px 24px;
-                margin-right: 2px; background-color: #263238; color: #B0BEC5;
-                border-top-left-radius: 4px; border-top-right-radius: 4px;
-            }
-            QTabBar::tab:selected { background-color: #37474F; color: #4FC3F7; border-bottom: 3px solid #29B6F6; }
-            QTabBar::tab:hover:!selected { background-color: #324148; color: #ECEFF1; }
-            QTabWidget::pane { border: 1px solid #455A64; }
-        """,
-        "help": ("QTextBrowser { background-color: #263238; color: #ECEFF1; font-size: 12px;"
-                 " border: 1px solid #455A64; border-radius: 4px; padding: 8px; }"),
-    },
-}
-HELP_DARK_SWAPS = [("#111827", "#ECEFF1"), ("#1f2937", "#ECEFF1"), ("#374151", "#B0BEC5"),
-                   ("#4b5563", "#B0BEC5"), ("#f9fafb", "#1E2327"), ("#e5e7eb", "#455A64")]
-
+# Inline colours below are the light theme; style.themed_help swaps them for the active theme.
 _ROW = '<tr{bg}><td style="border:1px solid #e5e7eb;"><b>{a}</b></td><td style="border:1px solid #e5e7eb;">{b}</td></tr>'
 
 

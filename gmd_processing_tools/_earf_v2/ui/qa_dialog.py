@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 # Copied from gmd_processing_tools/_coprocessing/ui/qa_dialog.py (commit a7f18b3) for EARF Post-Processing
-# (v2), keeping only what _earf_v2 uses. Changed since: the import fallback chain is a plain relative import.
-# _coprocessing is not imported.
+# (v2), keeping only what _earf_v2 uses. Changed since: the import fallback chain is a plain relative import;
+# colours, fonts and buttons come from style.py (light and dark theme). _coprocessing is not imported.
 """
 CO Processing — Deliverables Review & Value QA Dialog
 Interactive inspection and audit workspace for municipal deliverables
@@ -13,7 +13,7 @@ import csv
 from typing import Dict, List, Tuple, Set, Any, Optional, Callable
 
 from qgis.PyQt.QtCore import Qt, QThread, pyqtSignal
-from qgis.PyQt.QtGui import QFont, QColor, QIcon
+from qgis.PyQt.QtGui import QColor, QIcon
 from qgis.PyQt.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QTableWidget,
     QTableWidgetItem, QHeaderView, QTabWidget, QWidget, QFrame, QLineEdit,
@@ -21,6 +21,8 @@ from qgis.PyQt.QtWidgets import (
 )
 
 from ..core.output_qa import OutputQAEvaluator, AUDIT_RULES
+from .icons import icon as lucide_icon, icon_file, set_icons
+from .style import TOKENS, font_scale, is_dark, keyboard_rings, scale_px, styled_popups, window_qss
 
 
 class QAEvaluationWorker(QThread):
@@ -80,115 +82,13 @@ class DeliverablesReviewDialog(QDialog):
         self._start_evaluation()
 
     def _apply_dialog_styles(self):
-        self.setStyleSheet("""
-            QDialog {
-                background-color: #f8fafc;
-                font-family: 'Segoe UI', sans-serif;
-            }
-            QTabWidget::pane {
-                border: 1px solid #cbd5e1;
-                background: white;
-                border-radius: 6px;
-            }
-            QTabBar::tab {
-                background: #e2e8f0;
-                color: #334155;
-                font-weight: bold;
-                padding: 8px 18px;
-                border-top-left-radius: 5px;
-                border-top-right-radius: 5px;
-                margin-right: 2px;
-            }
-            QTabBar::tab:selected {
-                background: white;
-                color: #0369a1;
-                border-bottom: 2px solid #0284c7;
-            }
-            QTableWidget {
-                background-color: white;
-                gridline-color: #f1f5f9;
-                border: 1px solid #e2e8f0;
-                font-size: 12px;
-                selection-background-color: #e0f2fe;
-                selection-color: #0369a1;
-            }
-            QHeaderView::section {
-                background-color: #f1f5f9;
-                color: #475569;
-                font-weight: bold;
-                border: 1px solid #e2e8f0;
-                padding: 6px;
-                font-size: 11px;
-            }
-            QLineEdit, QComboBox {
-                background: white;
-                border: 1px solid #cbd5e1;
-                border-radius: 4px;
-                padding: 5px 8px;
-                font-size: 12px;
-            }
-            QPushButton#primaryBtn {
-                background-color: #0284c7;
-                color: white;
-                font-weight: bold;
-                border-radius: 4px;
-                padding: 6px 14px;
-                border: none;
-            }
-            QPushButton#primaryBtn:hover {
-                background-color: #0369a1;
-            }
-            QPushButton#successBtn {
-                background-color: #059669;
-                color: white;
-                font-weight: bold;
-                border-radius: 4px;
-                padding: 6px 14px;
-                border: none;
-            }
-            QPushButton#successBtn:hover {
-                background-color: #047857;
-            }
-            QPushButton#actionBtn {
-                background-color: #4f46e5;
-                color: white;
-                font-weight: bold;
-                border-radius: 4px;
-                padding: 6px 14px;
-                border: none;
-            }
-            QPushButton#actionBtn:hover {
-                background-color: #4338ca;
-            }
-            QPushButton#secondaryBtn {
-                background-color: white;
-                color: #334155;
-                border: 1px solid #cbd5e1;
-                border-radius: 4px;
-                padding: 6px 14px;
-            }
-            QPushButton#secondaryBtn:hover {
-                background-color: #f1f5f9;
-            }
-            QPushButton#stopBtn {
-                background-color: #ffffff;
-                color: #dc2626;
-                font-weight: 600;
-                border: 1px solid #f87171;
-                border-radius: 4px;
-                padding: 6px 14px;
-            }
-            QPushButton#stopBtn:hover:!disabled {
-                background-color: #dc2626;
-                color: #ffffff;
-                border-color: #dc2626;
-            }
-            QPushButton#stopBtn:disabled {
-                background-color: #f8fafc;
-                color: #cbd5e1;
-                border: 1px solid #e2e8f0;
-            }
-        """)
+        self.t = TOKENS[is_dark(self)]
+        self.scale = font_scale()
+        self.setStyleSheet(window_qss(self.t, self.scale, icon_file("chevron-down", self.t["text2"]),
+                                      icon_file("chevron-down", self.t["text3"])))
+
+    def _set_status_colour(self, role):
+        self.lbl_kpi_status.setStyleSheet(f"color: {self.t[role]};")
 
     def _init_ui(self):
         main_layout = QVBoxLayout(self)
@@ -198,25 +98,26 @@ class DeliverablesReviewDialog(QDialog):
         # 1. Header Toolbar
         header_layout = QHBoxLayout()
         self.lbl_header_title = QLabel(f"<b>Deliverables Quality Review:</b> {self.city_mun_code}")
-        self.lbl_header_title.setFont(QFont("Segoe UI", 12, QFont.Bold))
-        self.lbl_header_title.setStyleSheet("color: #0f172a;")
+        self.lbl_header_title.setObjectName("title")
         header_layout.addWidget(self.lbl_header_title)
 
         header_layout.addStretch()
 
-        self.btn_reexport = QPushButton("Auto-Fix & Re-Export")
-        self.btn_reexport.setObjectName("actionBtn")
+        self.btn_reexport = QPushButton("Auto-Fix && Re-Export")
+        self.btn_reexport.setProperty("lucide", "wrench")
         self.btn_reexport.setToolTip("Re-runs deliverable generation and re-sequences EANs to fix value discrepancies")
         self.btn_reexport.clicked.connect(self._handle_reexport)
         header_layout.addWidget(self.btn_reexport)
 
         self.btn_rerun = QPushButton("Re-Run QA Audit")
-        self.btn_rerun.setObjectName("primaryBtn")
+        self.btn_rerun.setProperty("lucide", "refresh-cw")
+        self.btn_rerun.setProperty("role", "primary")
         self.btn_rerun.clicked.connect(self._start_evaluation)
         header_layout.addWidget(self.btn_rerun)
 
         self.btn_qa_stop = QPushButton("Stop")
-        self.btn_qa_stop.setObjectName("stopBtn")
+        self.btn_qa_stop.setProperty("lucide", "circle-stop")
+        self.btn_qa_stop.setProperty("role", "danger")
         self.btn_qa_stop.setToolTip("Stop active QA evaluation immediately")
         self.btn_qa_stop.setEnabled(False)
         self.btn_qa_stop.clicked.connect(self._stop_evaluation)
@@ -226,17 +127,17 @@ class DeliverablesReviewDialog(QDialog):
 
         # Directory / Metadata banner
         self.lbl_dir_info = QLabel(f"Target Directory: <i>{self.target_dir or 'Scanning automatically...'}</i>")
-        self.lbl_dir_info.setStyleSheet("color: #64748b; font-size: 11px;")
+        self.lbl_dir_info.setObjectName("muted")
         main_layout.addWidget(self.lbl_dir_info)
 
         # 2. KPI Scorecard Banner (4 Cards)
         kpi_layout = QHBoxLayout()
         kpi_layout.setSpacing(10)
 
-        self.card_status, self.lbl_kpi_status, self.lbl_kpi_status_sub = self._create_kpi_card("Overall QA Status", "EVALUATING...", "#0284c7")
-        self.card_score, self.lbl_kpi_score, self.lbl_kpi_score_sub = self._create_kpi_card("Compliance Score", "- %", "#0f172a")
-        self.card_rules, self.lbl_kpi_rules, self.lbl_kpi_rules_sub = self._create_kpi_card("Rules Passed", "- / 25", "#059669")
-        self.card_features, self.lbl_kpi_features, self.lbl_kpi_features_sub = self._create_kpi_card("Deliverables Audited", "3 Files", "#4f46e5")
+        self.card_status, self.lbl_kpi_status, self.lbl_kpi_status_sub = self._create_kpi_card("Overall QA Status", "shield", "EVALUATING...", "text2")
+        self.card_score, self.lbl_kpi_score, self.lbl_kpi_score_sub = self._create_kpi_card("Compliance Score", "trending-up", "- %", "text")
+        self.card_rules, self.lbl_kpi_rules, self.lbl_kpi_rules_sub = self._create_kpi_card("Rules Passed", "list-checks", "- / 25", "success")
+        self.card_features, self.lbl_kpi_features, self.lbl_kpi_features_sub = self._create_kpi_card("Deliverables Audited", "files", "3 Files", "text")
 
         kpi_layout.addWidget(self.card_status, 1)
         kpi_layout.addWidget(self.card_score, 1)
@@ -250,7 +151,6 @@ class DeliverablesReviewDialog(QDialog):
         self.progress_bar.setRange(0, 0)
         self.progress_bar.setFixedHeight(5)
         self.progress_bar.setTextVisible(False)
-        self.progress_bar.setStyleSheet("QProgressBar::chunk { background-color: #0284c7; }")
         main_layout.addWidget(self.progress_bar)
 
         # 3. Primary Review Tabs
@@ -276,55 +176,60 @@ class DeliverablesReviewDialog(QDialog):
         # 4. Bottom Action Footer
         footer_layout = QHBoxLayout()
         self.lbl_footer_status = QLabel("Ready")
-        self.lbl_footer_status.setStyleSheet("color: #64748b; font-size: 11px;")
+        self.lbl_footer_status.setObjectName("muted")
         footer_layout.addWidget(self.lbl_footer_status)
 
         footer_layout.addStretch()
 
         self.btn_export_report = QPushButton("Export QA Audit Report (CSV)")
-        self.btn_export_report.setObjectName("secondaryBtn")
+        self.btn_export_report.setProperty("lucide", "file-down")
         self.btn_export_report.clicked.connect(self._export_qa_report_csv)
         footer_layout.addWidget(self.btn_export_report)
 
         self.btn_export_cert = QPushButton("Generate QA Certificate (HTML)")
-        self.btn_export_cert.setObjectName("successBtn")
+        self.btn_export_cert.setProperty("lucide", "shield-check")
+        self.btn_export_cert.setProperty("role", "primary")
         self.btn_export_cert.clicked.connect(self._generate_qa_certificate_html)
         footer_layout.addWidget(self.btn_export_cert)
 
         btn_close = QPushButton("Close")
-        btn_close.setObjectName("secondaryBtn")
         btn_close.clicked.connect(self.accept)
         footer_layout.addWidget(btn_close)
 
         main_layout.addLayout(footer_layout)
+        keyboard_rings(self)
+        styled_popups(self)
+        set_icons(self, self.t, scale_px(16, self.scale))
+        for i, name in enumerate(("list-checks", "git-compare", "list-tree")):
+            self.tab_widget.setTabIcon(i, lucide_icon(name, self.t["text2"], self.t["text3"], 16))
+        for b in self.findChildren(QPushButton):
+            b.setFixedHeight(scale_px(32, self.scale))
 
-    def _create_kpi_card(self, title: str, initial_val: str, color_hex: str):
+    def _create_kpi_card(self, title: str, icon_name: str, initial_val: str, colour_role: str):
         card = QFrame()
-        card.setStyleSheet("""
-            QFrame {
-                background: white;
-                border: 1px solid #e2e8f0;
-                border-radius: 6px;
-                padding: 4px;
-            }
-        """)
+        card.setObjectName("card")
+        card.setAttribute(Qt.WA_StyledBackground, True)
         layout = QVBoxLayout(card)
-        layout.setContentsMargins(10, 8, 10, 8)
-        layout.setSpacing(2)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(4)
 
         lbl_title = QLabel(title.upper())
-        lbl_title.setFont(QFont("Segoe UI", 8, QFont.Bold))
-        lbl_title.setStyleSheet("color: #64748b; letter-spacing: 0.5px;")
+        lbl_title.setObjectName("kpiTitle")
 
         lbl_val = QLabel(initial_val)
-        lbl_val.setFont(QFont("Segoe UI", 14, QFont.Bold))
-        lbl_val.setStyleSheet(f"color: {color_hex};")
+        lbl_val.setObjectName("kpiValue")
+        lbl_val.setStyleSheet(f"color: {self.t[colour_role]};")
 
         lbl_sub = QLabel("-")
-        lbl_sub.setFont(QFont("Segoe UI", 8))
-        lbl_sub.setStyleSheet("color: #94a3b8;")
+        lbl_sub.setObjectName("muted")
 
-        layout.addWidget(lbl_title)
+        title_row = QHBoxLayout()
+        title_row.setSpacing(6)
+        glyph = QLabel()
+        glyph.setPixmap(lucide_icon(icon_name, self.t["text2"], self.t["text3"], 14).pixmap(14, 14))
+        title_row.addWidget(glyph)
+        title_row.addWidget(lbl_title, 1)
+        layout.addLayout(title_row)
         layout.addWidget(lbl_val)
         layout.addWidget(lbl_sub)
         return card, lbl_val, lbl_sub
@@ -399,7 +304,7 @@ class DeliverablesReviewDialog(QDialog):
         layout.setContentsMargins(8, 8, 8, 8)
 
         lbl_info = QLabel("Comparison of declared header sums versus calculated EA totals across administrative levels:")
-        lbl_info.setStyleSheet("color: #475569; font-size: 11px;")
+        lbl_info.setObjectName("muted")
         layout.addWidget(lbl_info)
 
         self.table_rollups = QTableWidget(0, 8)
@@ -428,7 +333,7 @@ class DeliverablesReviewDialog(QDialog):
         if hasattr(self, "btn_qa_stop"):
             self.btn_qa_stop.setEnabled(True)
         self.lbl_kpi_status.setText("AUDITING...")
-        self.lbl_kpi_status.setStyleSheet("color: #0284c7;")
+        self._set_status_colour("text2")
         self.lbl_footer_status.setText("Evaluating deliverables across 25 schema, value parity, and spatial rules...")
 
         self.evaluator = OutputQAEvaluator(
@@ -450,7 +355,7 @@ class DeliverablesReviewDialog(QDialog):
         self.btn_rerun.setEnabled(True)
         self.progress_bar.setVisible(False)
         self.lbl_kpi_status.setText("STOPPED")
-        self.lbl_kpi_status.setStyleSheet("color: #dc2626;")
+        self._set_status_colour("danger")
         self.lbl_kpi_status_sub.setText("Cancelled by user")
         self.lbl_footer_status.setText("QA audit stopped by user.")
 
@@ -479,15 +384,15 @@ class DeliverablesReviewDialog(QDialog):
 
         if st == "PASSED":
             self.lbl_kpi_status.setText("100% PASSED")
-            self.lbl_kpi_status.setStyleSheet("color: #059669;")
+            self._set_status_colour("success")
             self.lbl_kpi_status_sub.setText("Ready for CO Submission")
         elif st == "WARNING":
             self.lbl_kpi_status.setText("WARNINGS")
-            self.lbl_kpi_status.setStyleSheet("color: #d97706;")
+            self._set_status_colour("warning")
             self.lbl_kpi_status_sub.setText(f"{warn_cnt} non-critical notices")
         else:
             self.lbl_kpi_status.setText("ACTION REQUIRED")
-            self.lbl_kpi_status.setStyleSheet("color: #dc2626;")
+            self._set_status_colour("danger")
             self.lbl_kpi_status_sub.setText(f"{fail_cnt} critical errors detected")
 
         self.lbl_kpi_score.setText(f"{score:.1f}%")
@@ -520,12 +425,12 @@ class DeliverablesReviewDialog(QDialog):
             self.btn_qa_stop.setEnabled(False)
         if err_msg == "Evaluation cancelled by user.":
             self.lbl_kpi_status.setText("STOPPED")
-            self.lbl_kpi_status.setStyleSheet("color: #dc2626;")
+            self._set_status_colour("danger")
             self.lbl_kpi_status_sub.setText("Cancelled by user")
             self.lbl_footer_status.setText("QA audit stopped by user.")
             return
         self.lbl_kpi_status.setText("ERROR")
-        self.lbl_kpi_status.setStyleSheet("color: #dc2626;")
+        self._set_status_colour("danger")
         self.lbl_footer_status.setText(f"Evaluation failed: {err_msg}")
         QMessageBox.critical(self, "Audit Error", f"QA evaluation encountered an error:\n{err_msg}")
 
@@ -541,15 +446,9 @@ class DeliverablesReviewDialog(QDialog):
             st = r.get("status", "PASS")
             item_st = QTableWidgetItem(st)
             item_st.setTextAlignment(Qt.AlignCenter)
-            if st == "PASS":
-                item_st.setBackground(QColor("#dcfce7"))
-                item_st.setForeground(QColor("#15803d"))
-            elif st == "WARN":
-                item_st.setBackground(QColor("#fef3c7"))
-                item_st.setForeground(QColor("#b45309"))
-            else:
-                item_st.setBackground(QColor("#fee2e2"))
-                item_st.setForeground(QColor("#b91c1c"))
+            fill, ink = self.t["tag_pass" if st == "PASS" else "tag_warn" if st == "WARN" else "tag_fail"]
+            item_st.setBackground(QColor(fill))
+            item_st.setForeground(QColor(ink))
 
             item_id = QTableWidgetItem(r.get("rule_id", ""))
             item_id.setTextAlignment(Qt.AlignCenter)
@@ -584,7 +483,7 @@ class DeliverablesReviewDialog(QDialog):
             item_sev = QTableWidgetItem(sev)
             item_sev.setTextAlignment(Qt.AlignCenter)
             if sev in ("CRITICAL", "HIGH"):
-                item_sev.setForeground(QColor("#dc2626"))
+                item_sev.setForeground(QColor(self.t["danger"]))
 
             item_gc = QTableWidgetItem(str(d.get("geocode", "") or d.get("row", "")))
             item_gc.setTextAlignment(Qt.AlignCenter)
@@ -658,7 +557,9 @@ class DeliverablesReviewDialog(QDialog):
                 self.table_rollups.insertRow(row)
 
                 item_lvl = QTableWidgetItem(lvl)
-                item_lvl.setFont(QFont("Segoe UI", 9, QFont.Bold))
+                bold = item_lvl.font()
+                bold.setBold(True)
+                item_lvl.setFont(bold)
                 item_code = QTableWidgetItem(r.get("brgy") if lvl == "Barangay" else (r.get("mun") if lvl == "Municipality" else r.get("prov")))
                 item_code.setTextAlignment(Qt.AlignCenter)
                 item_name = QTableWidgetItem(an)
@@ -675,7 +576,7 @@ class DeliverablesReviewDialog(QDialog):
 
                 item_st = QTableWidgetItem("EXACT MATCH")
                 item_st.setTextAlignment(Qt.AlignCenter)
-                item_st.setForeground(QColor("#059669"))
+                item_st.setForeground(QColor(self.t["success"]))
 
                 self.table_rollups.setItem(row, 0, item_lvl)
                 self.table_rollups.setItem(row, 1, item_code)

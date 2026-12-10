@@ -42,30 +42,35 @@ from ..layers import (
 from ..matching import match_sources
 from ..readers import gpkg_rows_from_frame, read_earf_file, read_popcen_file
 from ..store import MemoryStore
-from .help import GRP_STYLE, HELP_DARK_SWAPS, HELP_HTML, THEMES
+from .help import HELP_HTML
+from .icons import icon as lucide_icon, icon_file, set_icons
+from .style import (TOKENS, font_scale, is_dark, keyboard_rings, repolish, scale_px, styled_popups, themed_help,
+                    window_qss)
 
 # Window icon: gmd_processing_tools/ + the tool script's TOOL_ICON
 _HERE = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-TOOL_ICON = "icons/earf_post_processing.svg"
+TOOL_ICON = "icons/earf_post_processing_v2.svg"
 
 def make_dialog_class():
-    from qgis.core import QgsApplication, QgsProject, QgsVectorLayer, QgsWkbTypes
+    from qgis.core import QgsProject, QgsVectorLayer, QgsWkbTypes
     from qgis.PyQt import QtWidgets
     from qgis.PyQt.QtCore import QEvent, QSize, Qt, QThread, QTimer, pyqtSignal
     from qgis.PyQt.QtGui import QBrush, QColor, QIcon
 
     LAYER_ID_ROLE = Qt.UserRole
+    SCALE = font_scale()  # follow the font size chosen in QGIS options
 
     def group(title=""):
         box = QtWidgets.QGroupBox(title)
-        box.setStyleSheet(GRP_STYLE)
         return box, QtWidgets.QVBoxLayout(box)
 
-    def button(text, height=30, icon=None):
+    def button(text, height=32, icon=None, role=None):
         b = QtWidgets.QPushButton(text)
         if icon:
-            b.setIcon(QgsApplication.getThemeIcon(icon))
-        b.setFixedHeight(height)
+            b.setProperty("lucide", icon)  # drawn by icons.set_icons in the theme's colours
+        if role:
+            b.setProperty("role", role)  # styled by style.window_qss
+        b.setFixedHeight(scale_px(height, SCALE))
         return b
 
     class Worker(QThread):
@@ -121,18 +126,30 @@ def make_dialog_class():
             self.page = 0
             self.page_size = DEFAULT_PAGE_SIZE
             self.total = 0
-            self.is_dark = self.palette().color(self.palette().Window).lightness() < 128
+            self.is_dark = is_dark(self)
 
             root = QtWidgets.QVBoxLayout(self)
             root.setContentsMargins(12, 12, 12, 12)
             root.setSpacing(8)
+            header = QtWidgets.QHBoxLayout()
+            header.setSpacing(12)
+            mark = QtWidgets.QLabel()
+            mark.setPixmap(QIcon(icon).pixmap(scale_px(36, SCALE), scale_px(36, SCALE)))
+            mark.setAlignment(Qt.AlignTop)
+            header.addWidget(mark)
+            titles = QtWidgets.QVBoxLayout()
+            titles.setSpacing(2)
             self.title_label = QtWidgets.QLabel(DIALOG_TITLE)
-            root.addWidget(self.title_label)
+            self.title_label.setObjectName("title")
+            titles.addWidget(self.title_label)
             self.sub_label = QtWidgets.QLabel(DIALOG_SUBTITLE)
+            self.sub_label.setObjectName("byline")
             self.sub_label.setWordWrap(True)
-            root.addWidget(self.sub_label)
+            titles.addWidget(self.sub_label)
+            header.addLayout(titles, 1)
+            root.addLayout(header)
             self.sep_line = QtWidgets.QFrame()
-            self.sep_line.setFrameShape(QtWidgets.QFrame.HLine)
+            self.sep_line.setObjectName("divider")
             root.addWidget(self.sep_line)
 
             self.tabs = QtWidgets.QTabWidget()
@@ -142,7 +159,7 @@ def make_dialog_class():
 
             close_row = QtWidgets.QHBoxLayout()
             close_row.addStretch()
-            close_btn = QtWidgets.QPushButton("Close")
+            close_btn = button("Close")
             close_btn.setMinimumWidth(100)
             close_btn.clicked.connect(self.close)
             close_row.addWidget(close_btn)
@@ -152,6 +169,8 @@ def make_dialog_class():
             self.fill_layers()
             QgsProject.instance().layersAdded.connect(self.fill_layers)
             QgsProject.instance().layersRemoved.connect(self.fill_layers)
+            keyboard_rings(self)
+            styled_popups(self)
             self.apply_theme()
             self.refresh_sources()
             self.refresh_citymuns()
@@ -166,7 +185,7 @@ def make_dialog_class():
 
             # ── LEFT: sources, match, progress ──
             left = QtWidgets.QWidget()
-            left.setFixedWidth(LEFT_WIDTH)
+            left.setFixedWidth(scale_px(LEFT_WIDTH, SCALE))
             ll = QtWidgets.QVBoxLayout(left)
             ll.setContentsMargins(0, 0, 0, 0)
             ll.setSpacing(6)
@@ -175,7 +194,7 @@ def make_dialog_class():
             self.pop_hint = self._hint()
             lay.addWidget(self.pop_hint)
             row = QtWidgets.QHBoxLayout()
-            b1, b2 = button("Load Files…", 26), button("Load Folder…", 26)
+            b1, b2 = button("Load Files…", 28, "file-plus"), button("Load Folder…", 28, "folder-open")
             b1.setToolTip("Read 2024 POPCEN Excel / CSV files.")
             b2.setToolTip("Read every POPCEN Excel / CSV file in a folder (and its subfolders).")
             b1.clicked.connect(lambda: self.import_files("popcen"))
@@ -189,7 +208,7 @@ def make_dialog_class():
             self.earf_hint = self._hint()
             lay.addWidget(self.earf_hint)
             row = QtWidgets.QHBoxLayout()
-            b1, b2 = button("Load Files…", 26), button("Load Folder…", 26)
+            b1, b2 = button("Load Files…", 28, "file-plus"), button("Load Folder…", 28, "folder-open")
             b1.setToolTip("Read Preliminary EARF Excel files.")
             b2.setToolTip("Read every *_earf Excel file in a folder (and its subfolders).")
             b1.clicked.connect(lambda: self.import_files("earf"))
@@ -201,7 +220,7 @@ def make_dialog_class():
 
             box, lay = group("EA GeoPackages")
             row = QtWidgets.QHBoxLayout()
-            all_btn, none_btn = button("Select All", 24), button("Clear", 24)
+            all_btn, none_btn = button("Select All", 28, "list-checks"), button("Clear", 28, "x")
             all_btn.setToolTip("Tick every EA layer whose geocodes can be worked out (greyed layers are left out).")
             none_btn.setToolTip("Untick every layer.")
             all_btn.clicked.connect(lambda: self.tick_layers(True))
@@ -217,11 +236,11 @@ def make_dialog_class():
             self.layer_list.setToolTip("Polygon layers loaded in QGIS. Click a row to tick it; the ticked\n"
                                        "layers are read together by Load Ticked Layers.")
             lay.addWidget(self.layer_list, 1)
-            imp = button("Load Ticked Layers", 28, "/mActionAddOgrLayer.svg")
+            imp = button("Load Ticked Layers", 28, "layers")
             imp.clicked.connect(self.import_layers)
             lay.addWidget(imp)
             row = QtWidgets.QHBoxLayout()
-            b1, b2 = button("Load Files…", 26), button("Load Folder…", 26)
+            b1, b2 = button("Load Files…", 28, "file-plus"), button("Load Folder…", 28, "folder-open")
             b1.setToolTip("Read EA GeoPackage files (*.gpkg).")
             b2.setToolTip("Read every *_latest GeoPackage in a folder (version folders skipped).")
             b1.clicked.connect(lambda: self.import_files("gpkg"))
@@ -240,7 +259,7 @@ def make_dialog_class():
             ll.addWidget(self.replace_chk)
 
             box, lay = group("Match")
-            self.match_btn = button("Match Sources", 32, "/mActionStart.svg")
+            self.match_btn = button("Match Sources", 32, "merge", "primary")
             self.match_btn.setDefault(True)
             self.match_btn.setToolTip("Outer-join the three sources on geocode and list every geocode found.\n"
                                       "Replaces the previous match.")
@@ -257,10 +276,10 @@ def make_dialog_class():
             ll.addWidget(box)
 
             row = QtWidgets.QHBoxLayout()
-            self.clear_btn = button("Clear", 30)
+            self.clear_btn = button("Clear", 32, "eraser")
             self.clear_btn.setToolTip("Empty the matched list and the log (the loaded sources are kept).")
             self.clear_btn.clicked.connect(self.clear_all)
-            self.stop_btn = button("Stop", 30, "/mActionStop.svg")
+            self.stop_btn = button("Stop", 32, "circle-stop", "danger")
             self.stop_btn.setEnabled(False)
             self.stop_btn.clicked.connect(self.stop)
             row.addWidget(self.clear_btn)
@@ -270,15 +289,16 @@ def make_dialog_class():
             self.progress.setTextVisible(False)
             self.progress.setRange(0, 100)
             self.progress.setValue(0)
-            self.progress.setFixedHeight(18)
+            self.progress.setFixedHeight(8)
             ll.addWidget(self.progress)
             left.setMinimumHeight(620)
             scroll = QtWidgets.QScrollArea()
+            scroll.setObjectName("side")
             scroll.setWidget(left)
             scroll.setWidgetResizable(True)
             scroll.setFrameShape(QtWidgets.QFrame.NoFrame)
             scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-            scroll.setFixedWidth(LEFT_WIDTH + 18)
+            scroll.setFixedWidth(scale_px(LEFT_WIDTH, SCALE) + 18)
 
             # ── RIGHT: summary, filters, list, actions, log ──
             right = QtWidgets.QWidget()
@@ -286,6 +306,7 @@ def make_dialog_class():
             rl.setContentsMargins(0, 0, 0, 0)
             rl.setSpacing(6)
             self.summary = QtWidgets.QLabel(NO_RESULTS)
+            self.summary.setObjectName("summary")
             self.summary.setWordWrap(True)
             rl.addWidget(self.summary)
 
@@ -293,6 +314,7 @@ def make_dialog_class():
             self.search = QtWidgets.QLineEdit()
             self.search.setPlaceholderText("Filter by geocode, areaname, barangay, EAN or remarks…")
             self.search.setClearButtonEnabled(True)
+            self.search_icon = self.search.addAction(QIcon(), QtWidgets.QLineEdit.LeadingPosition)
             self.search.returnPressed.connect(self.reload)
             self.search.textChanged.connect(lambda t: None if t else self.reload())
             f1.addWidget(self.search, 1)
@@ -315,11 +337,13 @@ def make_dialog_class():
                 self.filters[label] = cb
             f2.addStretch(1)
             self.prev_btn = QtWidgets.QToolButton()
-            self.prev_btn.setText("◀")
+            self.prev_btn.setProperty("lucide", "chevron-left")
+            self.prev_btn.setToolTip("Previous page")
             self.prev_btn.clicked.connect(lambda: self.turn(-1))
             self.page_label = QtWidgets.QLabel()
             self.next_btn = QtWidgets.QToolButton()
-            self.next_btn.setText("▶")
+            self.next_btn.setProperty("lucide", "chevron-right")
+            self.next_btn.setToolTip("Next page")
             self.next_btn.clicked.connect(lambda: self.turn(1))
             self.size_cb = QtWidgets.QComboBox()
             for n in PAGE_SIZES:
@@ -346,10 +370,11 @@ def make_dialog_class():
                 '<span style="background:#ffe0b2; color:#212121;">&nbsp;One source only&nbsp;</span>&nbsp;&nbsp; '
                 'EA Type: <b style="color:#2e7d32;">RETAINED</b> · <b style="color:#1565c0;">DELINEATED</b> · '
                 '<b style="color:#b45309;">MERGED</b> &nbsp;·&nbsp; red Flags = validation flag')
+            self.legend.setObjectName("muted")
             rl.addWidget(self.legend)
 
             self.action_group, gf = group("Checks and Exports")
-            gf.setContentsMargins(10, 20, 10, 10)
+            gf.setContentsMargins(12, 8, 12, 12)
             row = QtWidgets.QHBoxLayout()
             row.addWidget(QtWidgets.QLabel("Export root"))
             self.export_root = QtWidgets.QLineEdit(self.setting("export_root"))
@@ -357,7 +382,8 @@ def make_dialog_class():
             self.export_root.editingFinished.connect(lambda: self.setting("export_root", self.root_dir()))
             row.addWidget(self.export_root, 1)
             browse = QtWidgets.QToolButton()
-            browse.setText("…")
+            browse.setProperty("lucide", "folder-search")
+            browse.setToolTip("Choose the export root folder")
             browse.clicked.connect(self.browse_root)
             row.addWidget(browse)
             gf.addLayout(row)
@@ -371,20 +397,20 @@ def make_dialog_class():
             row.addStretch(1)
             gf.addLayout(row)
             row = QtWidgets.QHBoxLayout()
-            self.export_btn = button("Export Deliverables", 32, "/mActionFileSave.svg")
+            self.export_btn = button("Export Deliverables", 32, "package", "primary")
             self.export_btn.setToolTip("Write the ticked deliverables of the chosen City/Mun (or of every matched\n"
                                        "City/Mun with 'All City/Mun') into its subfolder of the export root.")
             self.export_btn.clicked.connect(self.export_deliverables)
-            summ = button("Output Summary…", 32)
+            summ = button("Output Summary…", 32, "sheet")
             summ.setToolTip("Excel rollups and itemised validation flags, using the current filters.")
             summ.clicked.connect(self.export_summary)
-            val = button("Validation Reports…", 32)
+            val = button("Validation Reports…", 32, "clipboard-list")
             val.setToolTip("Preliminary EARF and GeoPackage completeness & consistency workbooks of the City/Mun.")
             val.clicked.connect(self.export_validation)
-            qa = button("QA Review", 32)
+            qa = button("QA Review", 32, "shield-check")
             qa.setToolTip("Check the exported deliverables of the City/Mun against the PSA output QA rules.")
             qa.clicked.connect(self.qa_review)
-            add = button("Add Layer to Map", 32, "/mActionAddLayer.svg")
+            add = button("Add Layer to Map", 32, "map")
             add.clicked.connect(self.add_layer)
             row.addWidget(self.export_btn, 2)
             for w in (summ, val, qa, add):
@@ -397,8 +423,9 @@ def make_dialog_class():
 
             rl.addWidget(QtWidgets.QLabel("Log"))
             self.log_view = QtWidgets.QPlainTextEdit()
+            self.log_view.setObjectName("log")
             self.log_view.setReadOnly(True)
-            self.log_view.setFixedHeight(130)
+            self.log_view.setFixedHeight(scale_px(130, SCALE))
             rl.addWidget(self.log_view)
 
             outer.addWidget(scroll)
@@ -422,34 +449,26 @@ def make_dialog_class():
 
         def set_hint(self, label, text, kind="info"):
             label.setText(text)
-            label.setProperty("hintKind", kind)
-            colour = {"error": "#e57373" if self.is_dark else "#c62828",
-                      "ok": "#81c784" if self.is_dark else "#2e7d32"}.get(kind, THEMES[self.is_dark]["hint"])
-            label.setStyleSheet(f"color:{colour}; font-size:11px;")
+            label.setProperty("hintKind", kind)  # colour comes from style.window_qss
+            repolish(label)
 
         def apply_theme(self):
-            t = THEMES[self.is_dark]
-            self.title_label.setStyleSheet(f"font-size: 15px; font-weight: bold; color: {t['title']}; padding: 2px 0;")
-            self.sub_label.setStyleSheet(f"color: {t['sub']}; font-size: 11px; margin-bottom: 4px;")
-            self.sep_line.setStyleSheet(f"color: {t['line']};")
-            self.tabs.setStyleSheet(t["tabs"])
-            self.summary.setStyleSheet(f"font-size:13px; font-weight:600; color:{t['summary']};")
-            self.log_view.setStyleSheet(t["log"])
-            self.table.setStyleSheet(t["table"])
-            self.layer_list.setStyleSheet(t["list"])
-            self.legend.setStyleSheet(f"font-size:11px; color:{t['hint']}; padding:2px 0;")
-            html = HELP_HTML
-            if self.is_dark:
-                for a, b in HELP_DARK_SWAPS:
-                    html = html.replace(a, b)
-            self.help_text.setStyleSheet(t["help"])
-            self.help_text.setHtml(html)
-            for lab in (self.pop_hint, self.earf_hint, self.gpkg_hint, self.match_hint, self.action_hint):
-                self.set_hint(lab, lab.text(), lab.property("hintKind") or "info")
+            t = TOKENS[self.is_dark]
+            self.setStyleSheet(window_qss(t, SCALE, icon_file("chevron-down", t["text2"]),
+                                          icon_file("chevron-down", t["text3"])))  # scoped to this window, not the rest of QGIS
+            self.help_text.setHtml(themed_help(HELP_HTML, t))
+            set_icons(self, t, scale_px(16, SCALE))
+            self.search_icon.setIcon(lucide_icon("search", t["text3"], t["text3"], 16))
+            for i, name in enumerate(("workflow", "book-open")):
+                self.tabs.setTabIcon(i, lucide_icon(name, t["text2"], t["text3"], 16))
+            for i in range(self.layer_list.count()):
+                item = self.layer_list.item(i)
+                if not item.flags() & Qt.ItemIsEnabled:
+                    item.setForeground(QBrush(QColor(t["text3"])))
 
         def showEvent(self, event):
             super().showEvent(event)
-            dark = self.palette().color(self.palette().Window).lightness() < 128
+            dark = is_dark(self)
             if dark != self.is_dark:
                 self.is_dark = dark
                 self.apply_theme()
@@ -599,7 +618,7 @@ def make_dialog_class():
                 item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable if ok else Qt.NoItemFlags)
                 item.setCheckState(Qt.Checked if ok and lyr.id() in ticked else Qt.Unchecked)
                 if not ok:
-                    item.setForeground(QBrush(QColor("#9e9e9e")))
+                    item.setForeground(QBrush(QColor(TOKENS[self.is_dark]["text3"])))
                     item.setToolTip("Not an EA layer: " + why)
                 self.layer_list.addItem(item)
             self.layer_list.blockSignals(False)
@@ -859,7 +878,7 @@ def make_dialog_class():
                     elif c == 7:
                         item.setForeground(QColor(EA_TYPE_COLOURS[ea_type]))
                     elif c == 13 and text:
-                        item.setForeground(QColor("#c62828"))
+                        item.setForeground(QColor(TOKENS[self.is_dark]["danger"]))
                         item.setToolTip(str(r.get("flag_notes") or text))
                     elif c == 5 and text and text != str(values[4] or ""):
                         f = item.font()
