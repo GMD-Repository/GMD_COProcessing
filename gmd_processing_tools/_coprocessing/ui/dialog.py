@@ -1790,7 +1790,8 @@ class DeliverablesExportWorker(QThread):
         self._is_cancelled = True
 
     def run(self):
-        from concurrent.futures import ThreadPoolExecutor, as_completed
+        import multiprocessing
+        from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 
         total_tasks = len(self.tasks)
         if total_tasks == 0:
@@ -1801,8 +1802,39 @@ class DeliverablesExportWorker(QThread):
         total_exported = 0
         total_features = 0
         use_parallel_excel = total_tasks > 1
-        max_workers = min(max(2, (os.cpu_count() or 4) // 2), 8)
-        excel_pool = ThreadPoolExecutor(max_workers=max_workers) if use_parallel_excel else None
+        cpu_total = os.cpu_count() or 20
+        max_workers = min(max(10, cpu_total // 2), cpu_total)
+        excel_pool = None
+        is_multiprocess_pool = False
+        if use_parallel_excel:
+            try:
+                from ..db.database import _mp_init_worker, mp_run_excel_export_job
+            except (ImportError, ValueError):
+                try:
+                    from db.database import _mp_init_worker, mp_run_excel_export_job
+                except (ImportError, ValueError):
+                    from database import _mp_init_worker, mp_run_excel_export_job
+
+            py_exe = os.path.join(sys.exec_prefix, "pythonw.exe")
+            if not os.path.exists(py_exe) or "qgis" in os.path.basename(py_exe).lower():
+                alt_py = os.path.join(os.path.dirname(os.path.dirname(sys.exec_prefix)), "apps", "Python312", "pythonw.exe")
+                if os.path.exists(alt_py):
+                    py_exe = alt_py
+            if os.path.exists(py_exe) and os.path.basename(py_exe).lower() == "pythonw.exe":
+                try:
+                    mp_ctx = multiprocessing.get_context("spawn")
+                    mp_ctx.set_executable(py_exe)
+                    excel_pool = ProcessPoolExecutor(
+                        max_workers=max_workers,
+                        mp_context=mp_ctx,
+                        initializer=_mp_init_worker,
+                        initargs=(list(sys.path), os.environ.get("PATH", "")),
+                    )
+                    is_multiprocess_pool = True
+                except Exception:
+                    excel_pool = None
+            if excel_pool is None:
+                excel_pool = ThreadPoolExecutor(max_workers=max_workers)
         pending_excel_futures = {}  # future -> (task_res, cnt)
 
         def _run_excel_exports(c_code, search, status, ea_lifecycle, out_gpkg, out_excel, out_mis, out_pcd, exp_gpkg, do_earf, do_mis, do_pcd):
@@ -1965,12 +1997,32 @@ class DeliverablesExportWorker(QThread):
                                         max(base_pct, 1),
                                         f"[{t_idx+1}/{total_tasks}] Queuing Excel exports ({len(pending_excel_futures)} active across {max_workers} workers)..."
                                     )
-                                fut = excel_pool.submit(
-                                    _run_excel_exports,
-                                    c_code, search, status, ea_lifecycle,
-                                    out_gpkg, out_excel, out_mis, out_pcd,
-                                    exp_gpkg, do_earf, do_mis, do_pcd,
-                                )
+                                if is_multiprocess_pool:
+                                    job_dict = {
+                                        "db_path": self.db.db_path,
+                                        "earf_db_path": self.db.earf_db_path,
+                                        "gpkg_db_path": self.db.gpkg_db_path,
+                                        "city_mun": c_code,
+                                        "search": search,
+                                        "status": status,
+                                        "ea_lifecycle": ea_lifecycle,
+                                        "out_gpkg": out_gpkg,
+                                        "out_excel": out_excel,
+                                        "out_mis": out_mis,
+                                        "out_pcd": out_pcd,
+                                        "exp_gpkg": exp_gpkg,
+                                        "do_earf": do_earf,
+                                        "do_mis": do_mis,
+                                        "do_pcd": do_pcd,
+                                    }
+                                    fut = excel_pool.submit(mp_run_excel_export_job, job_dict)
+                                else:
+                                    fut = excel_pool.submit(
+                                        _run_excel_exports,
+                                        c_code, search, status, ea_lifecycle,
+                                        out_gpkg, out_excel, out_mis, out_pcd,
+                                        exp_gpkg, do_earf, do_mis, do_pcd,
+                                    )
                                 pending_excel_futures[fut] = (task_res, cnt)
                                 continue
                             else:
@@ -2513,11 +2565,17 @@ class COProcessingDialog(QDialog):
         self.cmb_match_flag_filter.currentIndexChanged.connect(self._on_matching_filter_changed)
         filter_bar.addWidget(self.cmb_match_flag_filter)
 
-        filter_bar.addWidget(QLabel("City/Mun:"))
+        layout.addLayout(filter_bar)
+
+        filter_bar_2 = QHBoxLayout()
+        filter_bar_2.setSpacing(8)
+        filter_bar_2.addWidget(QLabel("City/Mun:"))
         self.cmb_match_citymun_filter = QComboBox()
         self.cmb_match_citymun_filter.setEditable(True)
         self.cmb_match_citymun_filter.setInsertPolicy(QComboBox.NoInsert)
-        self.cmb_match_citymun_filter.setMinimumWidth(220)
+        self.cmb_match_citymun_filter.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.cmb_match_citymun_filter.setMinimumWidth(240)
+        self.cmb_match_citymun_filter.setMaximumWidth(360)
         if self.cmb_match_citymun_filter.lineEdit():
             self.cmb_match_citymun_filter.lineEdit().setPlaceholderText("Type City/Mun or code...")
             self.cmb_match_citymun_filter.lineEdit().setClearButtonEnabled(True)
@@ -2531,28 +2589,29 @@ class COProcessingDialog(QDialog):
         if self.cmb_match_citymun_filter.lineEdit():
             self.cmb_match_citymun_filter.lineEdit().editingFinished.connect(self._on_matching_citymun_editing_finished)
         self.cmb_match_citymun_filter.currentIndexChanged.connect(self._on_matching_citymun_changed)
-        filter_bar.addWidget(self.cmb_match_citymun_filter)
+        filter_bar_2.addWidget(self.cmb_match_citymun_filter, 1)
 
-        filter_bar.addWidget(QLabel("Page Size:"))
+        filter_bar_2.addWidget(QLabel("Page Size:"))
         self.cmb_match_page_size = QComboBox()
         self.cmb_match_page_size.addItems(["100", "250", "500", "1000", "2000", "5000"])
         self.cmb_match_page_size.setCurrentText("1000")
         self.cmb_match_page_size.currentIndexChanged.connect(self._on_matching_page_size_changed)
-        filter_bar.addWidget(self.cmb_match_page_size)
+        filter_bar_2.addWidget(self.cmb_match_page_size)
 
         self.btn_match_prev = QPushButton("Prev")
         self.btn_match_prev.clicked.connect(self._matching_prev_page)
-        filter_bar.addWidget(self.btn_match_prev)
+        filter_bar_2.addWidget(self.btn_match_prev)
 
         self.lbl_match_page_info = QLabel("Page 1 of 1 (0 records)")
         self.lbl_match_page_info.setObjectName("pageInfo")
-        filter_bar.addWidget(self.lbl_match_page_info)
+        filter_bar_2.addWidget(self.lbl_match_page_info)
 
         self.btn_match_next = QPushButton("Next")
         self.btn_match_next.clicked.connect(self._matching_next_page)
-        filter_bar.addWidget(self.btn_match_next)
+        filter_bar_2.addWidget(self.btn_match_next)
+        filter_bar_2.addStretch()
 
-        layout.addLayout(filter_bar)
+        layout.addLayout(filter_bar_2)
 
         # 3.5. Export Controls Bar (Folder Directory Selector, Search & Export Button)
         export_bar = QHBoxLayout()
@@ -7329,8 +7388,35 @@ class COProcessingDialog(QDialog):
 
         df["new_geocode"] = df.apply(_build_earf_new_gc, axis=1)
 
+        def _build_prelim_gc(row):
+            ngc = str(row.get("new_geocode") or "").strip()
+            if ngc and ngc.lower() not in ("nan", "none", "null", "-", ""):
+                return ngc
+            ea_fb = str(row.get("ea") or row.get("ean") or "000000").strip()
+            if ea_fb.endswith(".0"):
+                ea_fb = ea_fb[:-2].strip()
+            if not ea_fb or ea_fb.lower() in ("nan", "none", "null", "-", ""):
+                ea_fb = "000000"
+            elif ea_fb.isdigit() and len(ea_fb) < 6:
+                ea_fb = ea_fb.zfill(6)
+            p = str(row.get("prov") or "").strip()
+            m = str(row.get("mun") or "").strip()
+            b = str(row.get("brgy") or "").strip()
+            gc = str(row.get("geocode") or "").strip()
+            if len(gc) >= 8:
+                if not p: p = gc[:3]
+                if not m: m = gc[3:5]
+                if not b: b = gc[5:8]
+            p = (p.zfill(3) if p.isdigit() else p) if p else "000"
+            m = (m.zfill(2) if m.isdigit() else m) if m else "00"
+            b = (b.zfill(3) if b.isdigit() else b) if b else "000"
+            return f"{p}{m}{b}{ea_fb}"
+
+        df["prelim_geocode"] = df.apply(_build_prelim_gc, axis=1)
+
         preferred_order = [
             "geocode",
+            "prelim_geocode",
             "consistency_status",
             "prov",
             "mun",
@@ -7368,6 +7454,7 @@ class COProcessingDialog(QDialog):
         # Pretty header mapping
         name_map = {
             "geocode": "Geocode",
+            "prelim_geocode": "Prelim Geocode",
             "consistency_status": "Consistency",
             "prov": "Prov",
             "mun": "Mun",

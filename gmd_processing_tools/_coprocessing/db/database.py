@@ -1587,9 +1587,9 @@ def export_matched_to_excel(
                     if is_absorbed:
                         continue
                     effective_name_ean = final_ea or prelim_ea or ean_raw
-                    pcd_col_f = prelim_ea or ean_raw
+                    pcd_col_f = ean_raw or prelim_ea
                     old_ea_gc = f"{p_c.zfill(3)}{m_c.zfill(2)}{b_code.zfill(3)}{pcd_col_f.zfill(6)}"
-                    # PCD: Col B concatenates Cols C, D, E, F; Col F (EA) takes new_enumeration_area_code from Geocode Matching; Col H (Name) is in 2026 Preliminary EA group.
+                    # PCD: 2024 EARF group follows Geocode Matching 2024 EARF (ean_raw); Col B concatenates Cols C, D, E, F.
                     ea_row_vals = [
                         ea_gc, old_ea_gc, p_c, m_c, b_code, pcd_col_f, 1,
                         f"EA {effective_name_ean}",
@@ -1600,9 +1600,9 @@ def export_matched_to_excel(
                     ]
                 elif is_absorbed:
                     # Absorbed EA in Final EARF: columns J, K, L, and M have NO values
-                    effective_name_ean = final_ea or ean_raw
+                    effective_name_ean = ean_raw or final_ea
                     ea_row_vals = [
-                        ea_gc, p_c, m_c, b_code, final_ea or ean_raw, 1,
+                        ea_gc, p_c, m_c, b_code, ean_raw or final_ea, 1,
                         f"EA {effective_name_ean}",
                         int(p_hh_val) if str(p_hh_val).isdigit() else p_hh_val,
                         int(p_bldg_val) if str(p_bldg_val).isdigit() else p_bldg_val,
@@ -1610,9 +1610,9 @@ def export_matched_to_excel(
                         ea_t, src_y, rem_str
                     ]
                 else:
-                    effective_name_ean = final_ea
+                    effective_name_ean = ean_raw or final_ea
                     ea_row_vals = [
-                        ea_gc, p_c, m_c, b_code, final_ea, 1,
+                        ea_gc, p_c, m_c, b_code, ean_raw or final_ea, 1,
                         f"EA {effective_name_ean}",
                         int(p_hh_val) if str(p_hh_val).isdigit() else p_hh_val,
                         int(p_bldg_val) if str(p_bldg_val).isdigit() else p_bldg_val,
@@ -4156,6 +4156,7 @@ class POPCENDatabase:
                 if total == 0:
                     return results
 
+
                 cur.execute(
                     "SELECT * FROM earf_records WHERE SUBSTR(geocode, 1, 5) = ? OR (prov = ? AND mun = ?)",
                     (city_mun_code, p_code, m_code)
@@ -4165,6 +4166,7 @@ class POPCENDatabase:
                 total = cur.fetchone()[0]
                 if total == 0:
                     return results
+
                 cur.execute("SELECT * FROM earf_records")
 
             earf_rows_raw = cur.fetchall()
@@ -4204,6 +4206,7 @@ class POPCENDatabase:
             conn.commit()
 
         return results
+
 
     def export_prelim_earf_validation_excel(
         self,
@@ -4977,6 +4980,7 @@ class POPCENDatabase:
                 if total == 0:
                     return results
 
+
                 results["total_checked"] = total
                 if progress_callback:
                     progress_callback(10, f"Evaluating consistency across {total:,} GPKG records...")
@@ -4987,6 +4991,7 @@ class POPCENDatabase:
                 total = cur.fetchone()[0]
                 if total == 0:
                     return results
+
 
                 results["total_checked"] = total
                 if progress_callback:
@@ -5144,6 +5149,7 @@ class POPCENDatabase:
                 conn.commit()
 
         return results
+
 
     def export_gpkg_validation_excel(
         self,
@@ -6045,10 +6051,14 @@ class POPCENDatabase:
                     cached_path = str(row[0]).strip()
                     if os.path.normcase(os.path.abspath(cached_path)).startswith(norm_root) and os.path.isdir(cached_path):
                         c_base = os.path.basename(cached_path)
+                        c_parent = os.path.basename(os.path.dirname(cached_path))
                         c_norm = _norm_mun_exact(c_base)
-                        if (pppmm and re.search(rf"(?<!\d){re.escape(pppmm)}(?!\d)", c_base)) or (
+                        name_ok = (pppmm and re.search(rf"(?<!\d){re.escape(pppmm)}(?!\d)", c_base)) or (
                             target_mun_norm and c_norm == target_mun_norm
-                        ):
+                        )
+                        prov_ok = (not prov_name) or _match_hier_names(c_parent, prov_name) or (reg_name and _match_hier_names(c_parent, reg_name))
+                        reg_ok = (not reg_name) or _match_hier_names(cached_path, reg_name)
+                        if name_ok and prov_ok and reg_ok:
                             return cached_path
         except Exception:
             pass
@@ -6602,17 +6612,21 @@ class POPCENDatabase:
             if not ea_gc and bgy_gc and final_ean:
                 ea_gc = f"{bgy_gc}{final_ean}"
 
-            # Match with DB for 2024 EARF baseline info
+            # Match with DB for 2024 EARF baseline info (prioritize exact Barangay+Final EAN / EA Geocode
+            # over map_uuid because split/delineated polygons often share the same parent map_uuid)
             matched_db = None
-            if m_uuid and m_uuid in db_by_uuid:
-                matched_db = db_by_uuid[m_uuid]
+            if (bgy_gc, final_ean) in db_by_bgy_final_ean:
+                matched_db = db_by_bgy_final_ean[(bgy_gc, final_ean)]
             elif ea_gc and ea_gc in db_by_ea_gc:
                 matched_db = db_by_ea_gc[ea_gc]
-            elif (bgy_gc, final_ean) in db_by_bgy_final_ean:
-                matched_db = db_by_bgy_final_ean[(bgy_gc, final_ean)]
-            elif (bgy_gc, code_val) in db_by_bgy_prelim_ean:
+            elif m_uuid and m_uuid in db_by_uuid:
+                cand = db_by_uuid[m_uuid]
+                cand_fean = str(cand.get("recoded_ean") or cand.get("final_ean") or "").strip().zfill(6) if str(cand.get("recoded_ean") or cand.get("final_ean") or "").strip() else ""
+                if not final_ean or not cand_fean or cand_fean == final_ean:
+                    matched_db = cand
+            if matched_db is None and (bgy_gc, code_val) in db_by_bgy_prelim_ean:
                 matched_db = db_by_bgy_prelim_ean[(bgy_gc, code_val)]
-            elif (bgy_gc, final_ean) in db_by_bgy_orig_ean:
+            elif matched_db is None and (bgy_gc, final_ean) in db_by_bgy_orig_ean:
                 matched_db = db_by_bgy_orig_ean[(bgy_gc, final_ean)]
 
             orig_2024_ea = ""
@@ -7586,6 +7600,41 @@ class POPCENDatabase:
 
             all_records.append(rec)
 
+        # Deduplicate by city_mun_code (e.g. municipalities present in two province/region folders)
+        dedup_by_code = {}
+        for r in all_records:
+            c_key = str(r.get("code") or r.get("folder_path") or "").strip()
+            if not c_key:
+                continue
+            prev = dedup_by_code.get(c_key)
+            if prev is None:
+                dedup_by_code[c_key] = r
+            else:
+                def _rec_rank(item):
+                    fp = str(item.get("folder_path") or "")
+                    r_name = str(item.get("region") or "")
+                    p_name = str(item.get("province") or "")
+                    reg_match = 1 if (r_name and _match_hier_names(fp, r_name)) else 0
+                    prov_match = 1 if (p_name and _match_hier_names(fp, p_name)) else 0
+                    files_cnt = sum([
+                        1 if item.get("gpkg", {}).get("exists") else 0,
+                        1 if item.get("final_earf", {}).get("exists") else 0,
+                        1 if item.get("mis_earf", {}).get("exists") else 0,
+                        1 if item.get("pcd_earf", {}).get("exists") else 0,
+                    ])
+                    g_sz = int(item.get("gpkg", {}).get("size") or 0)
+                    has_nonempty_gpkg = 1 if g_sz > 102400 else 0
+                    max_mt = max(
+                        float(item.get("gpkg", {}).get("mtime") or 0.0),
+                        float(item.get("final_earf", {}).get("mtime") or 0.0),
+                        float(item.get("mis_earf", {}).get("mtime") or 0.0),
+                        float(item.get("pcd_earf", {}).get("mtime") or 0.0),
+                    )
+                    return (reg_match, prov_match, files_cnt, has_nonempty_gpkg, g_sz, max_mt)
+                if _rec_rank(r) > _rec_rank(prev):
+                    dedup_by_code[c_key] = r
+        all_records = list(dedup_by_code.values())
+
         all_records.sort(key=lambda r: (r["region"] or "", r["province"] or "", r["name"] or ""))
 
         FIXED_TOTAL_CITIES_MUN = 1655
@@ -8099,6 +8148,63 @@ class POPCENDatabase:
         except Exception:
             pass
         return results
+
+
+def _mp_init_worker(sys_paths: List[str], env_path: str = ""):
+    """Initializes sys.path and PATH for spawned multi-core Excel export worker processes."""
+    import sys
+    if env_path:
+        cur_p = os.environ.get("PATH", "")
+        if env_path not in cur_p:
+            os.environ["PATH"] = f"{env_path};{cur_p}" if cur_p else env_path
+    for p in reversed(sys_paths or []):
+        if p and p not in sys.path:
+            sys.path.insert(0, p)
+
+
+def mp_run_excel_export_job(job: Dict[str, Any]) -> Dict[str, Any]:
+    """Top-level picklable worker function to export Final EARF, MIS, and PCD Excels on a dedicated CPU core."""
+    db = POPCENDatabase(
+        db_path=job["db_path"],
+        earf_db_path=job["earf_db_path"],
+        gpkg_db_path=job["gpkg_db_path"],
+    )
+    out_gpkg = job.get("out_gpkg") or ""
+    gpkg_ref = out_gpkg if (job.get("exp_gpkg") and out_gpkg and os.path.exists(out_gpkg)) else None
+    c_code = job["city_mun"]
+    search = job.get("search", "")
+    status = job.get("status", "All")
+    ea_lifecycle = job.get("ea_lifecycle", "All")
+
+    if job.get("do_earf"):
+        db.export_filtered_matched_to_csv(
+            out_csv=job["out_excel"],
+            search=search,
+            status=status,
+            ea_lifecycle=ea_lifecycle,
+            city_mun=c_code,
+            out_gpkg_path=gpkg_ref,
+        )
+    if job.get("do_mis"):
+        db.export_filtered_matched_to_mis_excel(
+            out_excel=job["out_mis"],
+            search=search,
+            status=status,
+            ea_lifecycle=ea_lifecycle,
+            city_mun=c_code,
+            out_gpkg_path=gpkg_ref,
+        )
+    if job.get("do_pcd"):
+        db.export_filtered_matched_to_pcd_excel(
+            out_excel=job["out_pcd"],
+            search=search,
+            status=status,
+            ea_lifecycle=ea_lifecycle,
+            city_mun=c_code,
+            out_gpkg_path=gpkg_ref,
+        )
+    return {"city_mun": c_code, "pid": os.getpid(), "success": True}
+
 
 
 

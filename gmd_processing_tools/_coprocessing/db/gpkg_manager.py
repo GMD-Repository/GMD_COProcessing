@@ -860,7 +860,7 @@ def export_matched_records_to_gpkg(
         except Exception:
             pass
 
-        records_by_uuid: Dict[str, Dict[str, Any]] = {}
+        records_by_uuid: Dict[str, List[Dict[str, Any]]] = {}
         records_by_bgy_ean: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
         records_by_gc: Dict[str, List[Dict[str, Any]]] = {}
         records_by_ean: Dict[str, List[Dict[str, Any]]] = {}
@@ -868,7 +868,7 @@ def export_matched_records_to_gpkg(
         for r in records:
             u = str(r.get("map_uuid") or "").strip()
             if u:
-                records_by_uuid[u] = r
+                records_by_uuid.setdefault(u, []).append(r)
             gc_r = str(r.get("geocode") or "").strip()
             if gc_r:
                 if gc_r not in records_by_gc:
@@ -925,10 +925,10 @@ def export_matched_records_to_gpkg(
                 return None
 
             r = None
-            if p_uuid and p_uuid in records_by_uuid:
-                r = records_by_uuid[p_uuid]
-            elif p_bgy and p_ean and (p_bgy, p_ean) in records_by_bgy_ean:
+            if p_bgy and p_ean and (p_bgy, p_ean) in records_by_bgy_ean:
                 r = _pick_unused(records_by_bgy_ean[(p_bgy, p_ean)])
+            if r is None and p_uuid and p_uuid in records_by_uuid:
+                r = _pick_unused(records_by_uuid[p_uuid])
             if r is None and p_gc and p_gc in records_by_gc:
                 r = _pick_unused(records_by_gc[p_gc])
             if r is None and not p_bgy and p_ean and p_ean in records_by_ean:
