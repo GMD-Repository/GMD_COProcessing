@@ -43,6 +43,7 @@ from qgis.PyQt.QtWidgets import (
     QApplication,
     QCheckBox,
     QComboBox,
+    QCompleter,
     QDialog,
     QFileDialog,
     QFrame,
@@ -1861,7 +1862,11 @@ class DeliverablesExportWorker(QThread):
                     task_res["success"] = True
                     task_res["skipped"] = True
                     results.append(task_res)
-                    self.task_completed_signal.emit(c_code, task_res)
+                    if t_idx % 20 == 0 or t_idx == total_tasks - 1:
+                        self.progress_signal.emit(
+                            max(base_pct, 1),
+                            f"[{t_idx+1}/{total_tasks}] Exporting {m_name} ({c_code}): Skipped (already exists)"
+                        )
                     continue
 
                 cnt = 0
@@ -2444,7 +2449,21 @@ class COProcessingDialog(QDialog):
 
         filter_bar.addWidget(QLabel("City/Mun:"))
         self.cmb_match_citymun_filter = QComboBox()
+        self.cmb_match_citymun_filter.setEditable(True)
+        self.cmb_match_citymun_filter.setInsertPolicy(QComboBox.NoInsert)
+        self.cmb_match_citymun_filter.setMinimumWidth(220)
+        if self.cmb_match_citymun_filter.lineEdit():
+            self.cmb_match_citymun_filter.lineEdit().setPlaceholderText("Type City/Mun or code...")
+            self.cmb_match_citymun_filter.lineEdit().setClearButtonEnabled(True)
         self.cmb_match_citymun_filter.addItem("All Uploaded City/Mun", "")
+        cm_completer = QCompleter(self.cmb_match_citymun_filter.model(), self.cmb_match_citymun_filter)
+        cm_completer.setCaseSensitivity(Qt.CaseInsensitive)
+        cm_completer.setFilterMode(Qt.MatchContains)
+        cm_completer.setCompletionMode(QCompleter.PopupCompletion)
+        self.cmb_match_citymun_filter.setCompleter(cm_completer)
+        cm_completer.activated.connect(self._on_matching_citymun_completer_selected)
+        if self.cmb_match_citymun_filter.lineEdit():
+            self.cmb_match_citymun_filter.lineEdit().editingFinished.connect(self._on_matching_citymun_editing_finished)
         self.cmb_match_citymun_filter.currentIndexChanged.connect(self._on_matching_citymun_changed)
         filter_bar.addWidget(self.cmb_match_citymun_filter)
 
@@ -2656,6 +2675,24 @@ class COProcessingDialog(QDialog):
         # 5. Load database KPIs and table
         self._load_matching_kpis()
         self._fetch_and_render_matching_page()
+
+    def _on_matching_citymun_completer_selected(self, text: str):
+        idx = self.cmb_match_citymun_filter.findText(text, Qt.MatchExactly)
+        if idx >= 0:
+            self.cmb_match_citymun_filter.setCurrentIndex(idx)
+
+    def _on_matching_citymun_editing_finished(self):
+        txt = self.cmb_match_citymun_filter.currentText().strip()
+        if not txt:
+            if self.cmb_match_citymun_filter.currentIndex() != 0:
+                self.cmb_match_citymun_filter.setCurrentIndex(0)
+            return
+        idx = self.cmb_match_citymun_filter.findText(txt, Qt.MatchExactly)
+        if idx < 0:
+            # Fallback: find first item containing typed text
+            idx = self.cmb_match_citymun_filter.findText(txt, Qt.MatchContains)
+        if idx >= 0 and idx != self.cmb_match_citymun_filter.currentIndex():
+            self.cmb_match_citymun_filter.setCurrentIndex(idx)
 
     def _on_matching_citymun_changed(self):
         self.matching_page = 0
@@ -3756,12 +3793,16 @@ class COProcessingDialog(QDialog):
             self.btn_export_match_gpkg.setText(f"Exporting {pct}%...")
 
     def _on_deliverables_task_completed(self, city_mun_code: str, task_res: Dict[str, Any]):
-        """Incrementally updates monitoring dashboard in real-time as each municipality finishes."""
-        if city_mun_code:
-            try:
-                self._update_monitoring_for_citymuns([city_mun_code])
-            except Exception:
-                pass
+        """Updates monitoring dashboard immediately for single exports; defers batch refreshes until finish to prevent UI freezes."""
+        if not city_mun_code or task_res.get("skipped"):
+            return
+        worker = getattr(self, "deliverables_worker", None)
+        if worker and len(getattr(worker, "tasks", [])) > 1:
+            return
+        try:
+            self._update_monitoring_for_citymuns([city_mun_code])
+        except Exception:
+            pass
 
     def _on_deliverables_export_finished(
         self,
@@ -3784,6 +3825,18 @@ class COProcessingDialog(QDialog):
 
         if hasattr(self, "btn_mon_export_now") and self.btn_mon_export_now:
             self.btn_mon_export_now.setEnabled(True)
+
+        if is_batch and summary:
+            exported_codes = [
+                r.get("city_mun")
+                for r in summary.get("results", [])
+                if r.get("city_mun") and r.get("success") and not r.get("skipped")
+            ]
+            if exported_codes:
+                try:
+                    self._update_monitoring_for_citymuns(exported_codes)
+                except Exception:
+                    pass
 
         if err_msg == "Cancelled":
             QMessageBox.information(self, "Export Cancelled", "The deliverables export was cancelled.")
