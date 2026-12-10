@@ -1834,6 +1834,12 @@ class DeliverablesExportWorker(QThread):
             exp_earf = task.get("export_earf", True)
             exp_mis = task.get("export_mis", True)
             exp_pcd = task.get("export_pcd", True)
+            overwrite = task.get("overwrite_existing", True)
+
+            do_gpkg = exp_gpkg and (overwrite or not os.path.exists(out_gpkg))
+            do_earf = exp_earf and (overwrite or not os.path.exists(out_excel))
+            do_mis = exp_mis and (overwrite or not os.path.exists(out_mis))
+            do_pcd = exp_pcd and bool(out_pcd) and (overwrite or not os.path.exists(out_pcd))
 
             task_res = {
                 "city_mun": c_code,
@@ -1846,15 +1852,23 @@ class DeliverablesExportWorker(QThread):
                 "mis_path": out_mis if exp_mis else None,
                 "pcd_path": out_pcd if exp_pcd else None,
                 "success": False,
+                "skipped": False,
                 "error": None
             }
 
             try:
+                if not (do_gpkg or do_earf or do_mis or do_pcd):
+                    task_res["success"] = True
+                    task_res["skipped"] = True
+                    results.append(task_res)
+                    self.task_completed_signal.emit(c_code, task_res)
+                    continue
+
                 cnt = 0
                 geom_cnt = 0
 
                 # 1. GeoPackage Export (40% of slice if enabled)
-                if exp_gpkg:
+                if do_gpkg:
                     self.progress_signal.emit(
                         max(base_pct, 1),
                         f"[{t_idx+1}/{total_tasks}] Exporting {m_name} ({c_code}): Generating GeoPackage..."
@@ -1888,7 +1902,7 @@ class DeliverablesExportWorker(QThread):
 
                 if cnt > 0:
                     # 2. Final EARF Excel Export (25% of slice)
-                    if exp_earf:
+                    if do_earf:
                         earf_pct = int(base_pct + task_slice * 0.40)
                         self.progress_signal.emit(
                             min(earf_pct, 99),
@@ -1907,7 +1921,7 @@ class DeliverablesExportWorker(QThread):
                         break
 
                     # 3. Final MIS Excel Export (20% of slice)
-                    if exp_mis:
+                    if do_mis:
                         mis_pct = int(base_pct + task_slice * 0.65)
                         self.progress_signal.emit(
                             min(mis_pct, 99),
@@ -1926,7 +1940,7 @@ class DeliverablesExportWorker(QThread):
                         break
 
                     # 4. PCD EARF Excel Export (15% of slice)
-                    if exp_pcd and out_pcd:
+                    if do_pcd:
                         pcd_pct = int(base_pct + task_slice * 0.85)
                         self.progress_signal.emit(
                             min(pcd_pct, 99),
@@ -2522,6 +2536,11 @@ class COProcessingDialog(QDialog):
         self.chk_export_pcd.setChecked(True)
         self.chk_export_pcd.setToolTip("Generate <pppmm>_earf2026_PCD.xlsx")
         deliverables_bar.addWidget(self.chk_export_pcd)
+
+        self.chk_export_overwrite = QCheckBox("Overwrite Existing Files")
+        self.chk_export_overwrite.setChecked(True)
+        self.chk_export_overwrite.setToolTip("If checked, existing output files are overwritten. If unchecked, existing files are skipped.")
+        deliverables_bar.addWidget(self.chk_export_overwrite)
 
         deliverables_bar.addStretch()
         layout.addLayout(deliverables_bar)
@@ -4044,7 +4063,8 @@ class COProcessingDialog(QDialog):
                 existing_candidates.append(out_pcd_filename)
 
             existing_files = [f for f in existing_candidates if os.path.exists(os.path.join(target_folder, f))]
-            if existing_files:
+            overwrite_existing = getattr(self, "chk_export_overwrite", None) is None or self.chk_export_overwrite.isChecked()
+            if existing_files and overwrite_existing:
                 reply = QMessageBox.question(
                     self,
                     "Confirm Overwrite",
@@ -4068,6 +4088,7 @@ class COProcessingDialog(QDialog):
                 "export_earf": exp_earf,
                 "export_mis": exp_mis,
                 "export_pcd": exp_pcd,
+                "overwrite_existing": overwrite_existing,
                 "search": self.search_match.text().strip(),
                 "status": self.cmb_match_status_filter.currentText(),
                 "ea_lifecycle": self.cmb_match_lifecycle_filter.currentText(),
@@ -4098,6 +4119,9 @@ class COProcessingDialog(QDialog):
             if exp_pcd:
                 file_bullets.append("  • PCD EARF Excel: <pppmm>_earf2026_PCD.xlsx")
 
+            overwrite_existing = getattr(self, "chk_export_overwrite", None) is None or self.chk_export_overwrite.isChecked()
+            overwrite_note = "Existing files will be OVERWRITTEN." if overwrite_existing else "Existing files will be SKIPPED."
+
             reply = QMessageBox.question(
                 self,
                 "Export All Processed City/Municipalities",
@@ -4105,7 +4129,8 @@ class COProcessingDialog(QDialog):
                 f"Would you like to export all {len(processed_citymuns)} processed City/Municipalities into their existing subfolders under:\n"
                 f"{root_dir}?\n\n"
                 f"Each City/Municipality will generate:\n"
-                + "\n".join(file_bullets),
+                + "\n".join(file_bullets)
+                + f"\n\nMode: {overwrite_note}",
                 QMessageBox.Yes | QMessageBox.No,
                 QMessageBox.Yes
             )
@@ -4147,6 +4172,7 @@ class COProcessingDialog(QDialog):
                     "export_earf": exp_earf,
                     "export_mis": exp_mis,
                     "export_pcd": exp_pcd,
+                    "overwrite_existing": overwrite_existing,
                     "search": self.search_match.text().strip(),
                     "status": self.cmb_match_status_filter.currentText(),
                     "ea_lifecycle": self.cmb_match_lifecycle_filter.currentText(),
