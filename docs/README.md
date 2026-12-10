@@ -14,12 +14,14 @@ to your data (the rules, thresholds and matching keys it uses).
 | [EA MBI Checker](tools/EA_topochecker.md) | `deprecated/EA_topochecker.py` | **Deprecated (hidden from menu).** Finds gaps and overlaps between EA polygons and counts the buildings inside each |
 | [National-Level MBI Checker](tools/national_mbi_checker.md) | `national_mbi_checker.py` | Finds gaps, overlaps and disputed areas between barangay polygons (up to national scale), with the MBI level of each pair |
 | [EA vs Barangay Check](tools/ea_versus_bgy.md) | `ea_versus_bgy.py` | Compares EAs with their barangay (or barangays / EAs with each other) and snaps the mismatches |
+| [EA Change Check (Old vs New)](tools/ea_change_check.md) | `ea_change_check.py` | Compares old and new EA layers and lists what changed: EAs multiplied, decreased, removed or added, invalid / empty / multipart / duplicated geometries, invalid coordinates, area and attribute changes |
 | [MBI Coverage Selector](tools/mbi_coverage_selector.md) | `mbi_coverage_selector.py` | Counter-checks the remaining MBIs, chooses the covering barangay, then the covering EA, and writes the coverage status |
 | [EA Attribute Validator](tools/ea_attribute_validator.md) | `ea_attribute_validator.py` | Checks the attribute fields of loaded EA layers against the correct EA fields and lists the inconsistent fields in a scratch layer |
 | [EARF Post-Processing](tools/earf_post_processing.md) | `earf_post_processing.py` | Matches POPCEN, Preliminary EARF and EA GeoPackages on geocode and exports the final deliverables |
 | [EARF Post-Processing (v2)](tools/earf_post_processing_v2.md) | `earf_post_processing_v2.py` | Same matching and deliverables as EARF Post-Processing, without a database (sources read from the files / layers into memory), in the house window layout |
 | [\[TEST\] EARF Inconsistency Checks](tools/test_earf_inconsistency.md) | `test_earf_inconsistency.py` | **Test.** Checks the EA GeoPackage and Preliminary EARF (against the 2024 household worksheet), fixes what the Recommended Actions allow (GeoPackage edit session, EARF `_fixed` copy) and writes the two List of Inconsistencies workbooks |
 | [\[TEST\] EARF Post Inconsistency Checks](tools/test_earf_post_inconsistency_checks.md) | `test_earf_post_inconsistency_checks.py` | **Test.** Same checks as EARF Inconsistency Checks, run on the EA GeoPackage, the PCD EARF, the Final EARF and the MIS EARF (2024 reference: the Final EARF's Reconciliation Log); one List of Inconsistencies workbook per input |
+| [\[TEST\] EARF Post Counter-Check](tools/test_earf_post_counter_check.md) | `test_earf_post_counter_check.py` | **Test.** Compares the content of the initial and the recent post-processing files (GeoPackage, PCD, Final and MIS EARF) record by record and field by field; lists every change, or reports them consistent |
 
 ## Recommended order for MBIs
 

@@ -58,6 +58,24 @@ from datetime import datetime
 
 import pandas as pd
 
+
+def _openpyxl_without_lxml():
+    """Make openpyxl write XML with the standard library, never lxml.
+
+    Inside QGIS, lxml's libxml2 clashes with the one QGIS/GDAL load: openpyxl's Workbook()/save then
+    crashes QGIS outright (Windows access violation in xmlDictReference). OPENPYXL_LXML=False covers a
+    first import; when another plugin already imported openpyxl with lxml, its modules are dropped so
+    the next import rebuilds them on xml.etree (openpyxl fixes lxml-or-not at import, in many modules).
+    """
+    os.environ["OPENPYXL_LXML"] = "False"
+    oxml = sys.modules.get("openpyxl.xml")
+    if oxml is not None and getattr(oxml, "LXML", False):
+        for name in [n for n in sys.modules if n == "openpyxl" or n.startswith("openpyxl.")]:
+            del sys.modules[name]
+
+
+_openpyxl_without_lxml()
+
 # ═════════════════════════════ configuration ═════════════════════════════
 VALID_TYPES = ("RETAINED", "DELINEATED", "MERGED")
 EXPECTED_SY = {"RETAINED": "2024", "DELINEATED": "2026", "MERGED": "2026"}
@@ -876,6 +894,7 @@ def _delete_row(ws, r):
 
 def apply_earf_fixes(plan, out_path):
     """Write the EARF part of a plan into a copy of the EARF workbook. The original is not touched."""
+    _openpyxl_without_lxml()
     from openpyxl import load_workbook
     ch = plan[plan["_path"].notna()] if plan is not None else pd.DataFrame()
     if ch.empty:
@@ -919,6 +938,7 @@ def write_workbook(results, wb_key, path, plan=None, applied=False, ticked=(), f
     ticked: the validation_ids selected for fixing (for the New EA Code remarks).
     fixed_rows: {validation_id: rows already fixed (annotated)}, listed on top of the check's sheet.
     """
+    _openpyxl_without_lxml()
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter

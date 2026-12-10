@@ -1,103 +1,151 @@
-# EARF Post-Processing & Geocode Matching
+# EARF Post-Processing
 
 **Script:** [`gmd_processing_tools/earf_post_processing.py`](../../gmd_processing_tools/earf_post_processing.py)
 (window and engine in [`gmd_processing_tools/_coprocessing/`](../../gmd_processing_tools/_coprocessing/))
 **Menu:** GMD CO Processing › EA Tools › EARF Post-Processing
 
-Previews three sources, matches them on **geocode** with an outer join, and exports the final deliverables.
-If an EA layer is picked in the plugin panel, its GeoPackage path is pre-filled.
+Loads the 2024 POPCEN, the Preliminary EARF and the EA GeoPackages into local databases, matches them on the
+14-digit geocode, and exports the final GeoPackage and EARF deliverables per city/municipality.
+The [EARF Post-Processing (v2)](earf_post_processing_v2.md) does the same matching without a database.
 
----
+The window opens as **CO Processing — EARF Post-Processing & Geocode Matching** and stays open beside QGIS.
+Running the tool again brings the open window to the front.
 
-## Sources
+## Quick start
 
-| Source | Format | Geocode |
-|--------|--------|---------|
-| **2024 POPCEN** estimated households | Excel, imported into a local SQLite database | province + city/mun + barangay + `ean` |
-| **Preliminary EARF** | one or more Excel files (or a folder, consolidated into the database) | Prov + Mun + Brgy + EA |
-| **EA GeoPackages** | processed EA delineation / merging output (with geometry) | Prov + Mun + Brgy + EA |
-
-The local database keeps 200,000+ records searchable without reopening the Excel files.
-
----
-
-## Window
-
-| Tab | Use it to |
-|-----|-----------|
-| **Dashboard** | Source previews (sub-tabs *2024 POPCEN*, *Prelim EARF*, *GeoPackage*): import / load / browse, page through records, remove rows, run the **Consistency Check** (duplicates report) |
-| **Geocode Matching** | **Match Sources Now**, filter and page through the results with live KPIs, **Export Output Summary (Excel)…**, **Add Layer to Map**, **Export final data** |
-| **EARF Post-Processing** | Post-processing of the matched EARF data |
+1. Open **GMD CO Processing › EA Tools › EARF Post-Processing**.
+2. On the **EARF Post-Processing** tab, load each source:
+   - **2024 POPCEN**: pick the **POPCEN Folder:** with **Browse Folder...** (tick **Subfolders** to include them), then **Consolidate Folder to DB...**. A single file goes in with **Import Single File to DB...**.
+   - **Prelim EARF**: pick the **EARF Folder:**, then **Consolidate Folder to DB...**. Use **Run Validation Checks** and **Export Validation Report (Excel)** to check the files.
+   - **GeoPackage**: pick the **GPKG Folder:**, then **Consolidate Folder to DB...**. In **Select GeoPackage Files to Consolidate into Database**, keep **Replace existing database records (Recommended)** ticked and click **Upload Selected to Database**. Use **Run Consistency Check** and **Resolve Duplicate UUIDs** if needed.
+3. On the **Geocode Matching** tab, check the **Source Readiness:** badges (POPCEN / EARF / GPKG), then click **Match Sources Now**.
+4. Review the results with **Match Status:**, **EA Lifecycle:**, **Flags:** and **City/Mun:**. **Add Layer to Map** shows them in QGIS; **Export Output Summary (Excel)...** saves the table.
+5. Set the **Export Folder:** (**Browse...** or **Search Folder...**), tick the **Export Files:** you need and click **Export final data**.
+6. On the **Dashboard** tab, set the **Root Directory:** and click **Scan / Refresh** to monitor deliverables. Use **Audit & Review Outputs (QA)** to check a city/mun's outputs and **Export Report...** for a monitoring report.
 
 ## How it works
 
 ```mermaid
 flowchart LR
-    P[POPCEN Excel] --> DB[(Local SQLite<br/>database)]
-    E[Preliminary EARF<br/>Excel files] --> DB
-    G[EA GeoPackages] --> K
-    DB --> K[Build GEOCODE<br/>prov+mun+brgy+EA]
-    K --> J[Outer join<br/>on GEOCODE]
-    J --> S[match_status<br/>per geocode]
-    S --> O[Matched GPKG / CSV ·<br/>final EARF · MIS · QA]
+    P["2024 POPCEN (Excel / CSV)"] --> DB[("Local databases: popcen / earf / gpkg")]
+    E["Prelim EARF (*_earf*.xlsx)"] --> DB
+    G["EA GeoPackages"] --> DB
+    DB --> K["Build 14-digit geocode"]
+    K --> J["Match Sources Now: outer join on geocode"]
+    J --> C["Combine unmatched partners + recode EAN"]
+    C --> F["Flags FLAG-01..05"]
+    F --> X["Export final data"]
+    X --> O["_ea2026.gpkg + Final EARF / MIS / PCD .xlsx"]
 ```
 
-1. **Load.** POPCEN and Preliminary EARF Excel files are imported (or consolidated from a folder) into a
-   local SQLite database, so large sources load once and stay fast to search and page. EA GeoPackages are
-   read with their geometry.
-2. **Key.** Every record gets a `geocode` built the same way in each source: province + city/municipality
-   + barangay + EA number, normalised to whole-number text.
-3. **Match.** The three sources are **outer-joined** on `geocode`, so every geocode found in any source is
-   kept. `match_status` records which sources contributed (table below). The **Consistency Check** reports
-   duplicate geocodes within a source.
-4. **Output.** The matched table takes its geometry from the EA GeoPackages where available. It is
-   exported as a GeoPackage (optionally with a CSV mirror), as the final EARF and MIS workbooks, and as an
-   Excel summary. The deliverables are then checked against the PSA output QA rules.
+1. **Load.** Each source is consolidated into its own SQLite database in `_coprocessing/secured/`
+   (`popcen_database.db`, `earf_database.db`, `gpkg_database.db`). POPCEN folder scans take `.xlsx`, `.xls` and `.csv`
+   files; EARF folder scans take `.xlsx` / `.xls` files with `_earf` in the name; GeoPackage scans take
+   `.gpkg` / `.sqlite`. All skip `~$` lock files. The input Excel files are never edited.
+2. **Build the geocode.** Every row gets a 14-digit geocode: province (3) + city/mun (2) + barangay (3) + EA (6),
+   zero-padded. An existing `geocode`, `psgc_ea`, `ea_geocode` or `ean_code` value is used when it has at least
+   9 digits; otherwise the geocode is built from the code fields (column names matched case-insensitively,
+   trailing `.0` stripped).
+3. **Filter POPCEN.** Rows whose Level is not an EA (`0`–`4`-, Philippines, region, province, HUC, city,
+   municipality, barangay) are dropped. POPCEN is limited to the cities/municipalities (first 5 digits) present
+   in the GeoPackage or EARF; prefixes ending in `00` are ignored.
+4. **Match.** POPCEN, GeoPackage and EARF are outer-joined on the geocode. A geocode found in all three is
+   `MATCHED_ALL`; otherwise the status is `UNMATCHED_` plus the sources it is in, in the order POPCEN, GPKG, EARF
+   (for example `UNMATCHED_POPCEN_GPKG`). Rows are stable-sorted by geocode. When a geocode repeats, only the
+   first row keeps `popcen_no_of_households`.
+5. **Combine partners.** Unmatched rows that share province + city/mun + barangay + new EAN are combined into
+   one row (barangay `000` is skipped). A new EAN of 3 digits or fewer becomes `NNN000`; longer ones are padded
+   to 6 digits. A combined row is `MATCHED_ALL` if it is in POPCEN, otherwise `UNMATCHED_GPKG_EARF`.
+6. **Set type and year.** `ea_type` DELINEATED or MERGED gets `sy` 2026; everything else is RETAINED with `sy` 2024.
+7. **Recode the final EAN** per barangay (see [EAN recoding](#ean-recoding)).
+8. **Flag** issues (see [Flags](#flags)).
+9. **Export.** Files go into the existing city/mun subfolder under the **Export Folder:**; no new folders are
+   created. The output CRS is the GeoPackage layer's CRS, else EPSG:4326.
 
-## Match status
+## EAN recoding
 
-Every geocode found in **any** source is kept; `match_status` says which sources have it:
+| Rule | Case | Final EAN |
+|------|------|-----------|
+| A | Only one EA in the barangay | `000000` |
+| B | Base EAs | Numbered in sequence, ending in `000` |
+| C | Merged parts | Same code as the EA they merge into |
+| D | Delineated / split EAs | Appended after the last base EA |
 
-| `match_status` | Present in |
-|----------------|------------|
-| `MATCHED_ALL` | POPCEN, GeoPackage and EARF |
-| `UNMATCHED_POPCEN_GPKG` | POPCEN and GeoPackage only |
-| `UNMATCHED_POPCEN_EARF` | POPCEN and EARF only |
-| `UNMATCHED_GPKG_EARF` | GeoPackage and EARF only |
-| `UNMATCHED_POPCEN` / `UNMATCHED_GPKG` / `UNMATCHED_EARF` | That source only |
+## Flags
 
----
+| Flag | Meaning |
+|------|---------|
+| FLAG-01 | Duplicate new EA in the barangay |
+| FLAG-02 | Delineation or merge without remarks |
+| FLAG-03 | `sy` does not fit `ea_type` (RETAINED = 2024, others = 2026) |
+| FLAG-04 | EA count is null, empty or zero |
+| FLAG-05 | The same final 14-digit geocode on more than one feature |
 
-## Outputs
+Filter them on the **Geocode Matching** tab with **Flags:** (**Any Flag / Issue** shows all flagged rows).
 
-- Matched GeoPackage layer (geometry from the EA GeoPackages where available), optional CSV mirror.
-- Final deliverables: `<pppmm>_ea2026.gpkg`, `<pppmm>_final_earf_<citymun>.xlsx`,
-  `<pppmm>_MIS_<citymun>.xlsx`, `<pppmm>_earf2026_PCD.xlsx` — checked against the PSA output QA rules.
-- Excel output summary and a duplicates report (CSV).
+## Which rows go where
 
-### Official GeoPackage Attribute Schema (20 Fields)
+| Output | Rows kept |
+|--------|-----------|
+| GeoPackage | Only rows in the GeoPackage or with a geometry; EARF-only or POPCEN-only EAs are never created |
+| PCD EARF | RETAINED and DELINEATED/SPLIT EAs; absorbed MERGED partner rows, summary rows and rows without a GeoPackage feature / geometry are dropped |
 
-The exported `<pppmm>_ea2026.gpkg` contains the exact polygon geometries directly from the input GeoPackage (100% geometry pass-through with zero alterations, zero deletions, and native layer CRS preserved) and the following 20 attribute fields (all numeric and code fields are strictly whole numbers with **no decimals**):
+## What gets written
 
-| # | Field Name | Data Type | Example | Description |
-|---|---|---|---|---|
-| 1 | `map_uuid` | String | `b9f3d142-3a52...` | Unique feature UUID (retained from input GPKG or generated) |
-| 2 | `ea_geocode` | String | `00604015001000` | Full 14-digit geocode built from `bgy_geocode` + **Final EAN** (no decimals) |
-| 3 | `bgy_geocode` | String | `00604015` | 8-digit Barangay PSGC code (no decimals) |
-| 4 | `province_code` | String | `006` | 3-digit zero-padded Province code (no decimals) |
-| 5 | `city_mun_code` | String | `04` | 2-digit zero-padded City/Municipality code (no decimals) |
-| 6 | `barangay_code` | String | `015` | 3-digit zero-padded Barangay code (no decimals) |
-| 7 | `ean` | String | `001000` | **Final EAN** (from Sub-tab 3 GeoPackage / Recoded EAN, 6 digits, no decimals) |
-| 8 | `region_code` | String | `06` | 2-digit zero-padded Region code (no decimals) |
-| 9 | `region` | String | `Western Visayas` | Full name of the Region |
-| 10 | `province` | String | `Antique` | Full name of the Province |
-| 11 | `city_mun` | String | `Tibiao` | Full name of the City/Municipality |
-| 12 | `barangay` | String | `Poblacion` | Full name of the Barangay |
-| 13 | `name` | String | `EA 001000` | EA designation label strictly formatted as `EA ` + `ean` matching the Final EAN (no decimals) |
-| 14 | `code` | String | `1004` | Cartographic category classification code (no decimals) |
-| 15 | `correspondence_geocode` | String | `00604015001000:b9f3d142-3a52...:2026` | Composite correspondence code: `ea_geocode:map_uuid:sy` (no decimals) |
-| 16 | `remarks` | String | `Delineated` | Cartographer notes and delineation remarks |
-| 17 | `hhcount` | Integer | `145` | Reconciled household count for this EA (integer, no decimals) |
-| 18 | `bldgcount` | Integer | `132` | Reconciled building count for this EA (integer, no decimals) |
-| 19 | `ea_type` | String | `DELINEATED` | EA Lifecycle type: `RETAINED`, `DELINEATED`, or `MERGED` (any other value defaults to `RETAINED`) |
-| 20 | `sy` | String | `2026` | Source Year (strictly `2024` if `ea_type` is `RETAINED`; `2026` if `DELINEATED` or `MERGED`, no decimals) |
+| File | Contents |
+|------|----------|
+| `<pppmm>_ea2026.gpkg` | Final EA layer, named after the cleaned lowercase city/mun name (else the file name) |
+| `<pppmm>_final_earf_<citymun>.xlsx` | Final EARF, with a **Reconciliation Log** sheet |
+| `<pppmm>_MIS_<citymun>.xlsx` | MIS EARF |
+| `<pppmm>_earf2026_PCD.xlsx` | PCD EARF (no Reconciliation Log) |
+| Output summary Excel | From **Export Output Summary (Excel)...** |
+| Duplicates report CSV | Duplicate records found |
+| Validation report Excels | From **Export Validation Report (Excel)** |
+| Monitoring report CSV | From **Export Report...** on the Dashboard |
+
+GeoPackage fields: `fid`, `map_uuid`, `ea_geocode`, `bgy_geocode`, `province_code`, `city_mun_code`,
+`barangay_code`, `ean`, `region_code`, `region`, `province`, `city_mun`, `barangay`, `name`, `code`,
+`correspondence_geocode`, `remarks`, `hhcount`, `bldgcount`, `ea_type`, `sy`.
+
+Geocode layout: see the geocode table in the [docs README](../README.md).
+
+## Dashboard
+
+Each city/mun row has **Copy Folder Path**, **Open Folder in Explorer**, **Export Deliverables Now** and
+**Audit & Review Outputs (QA)**. Its cards show the four deliverables: **1. Output GeoPackage (.gpkg)**
+(**Load GPKG to Map**), **2. Final EARF Excel (.xlsx)** (**Open Final EARF**), **3. MIS EARF Excel (.xlsx)**
+(**Open MIS EARF**) and **4. PCD EARF Excel (.xlsx)** (**Open PCD EARF**). The QA audit checks the deliverables
+against the PSA QA rules.
+
+## Troubleshooting
+
+| Problem | Fix |
+|---------|-----|
+| A **Source Readiness:** badge shows `Empty` (e.g. `POPCEN: Empty`) | Consolidate that source on the **EARF Post-Processing** tab first |
+| Many `UNMATCHED_` rows | Check the geocode columns in the source; codes shorter than 9 digits are rebuilt from the code fields |
+| POPCEN rows missing | Only EA-level rows of cities/muns present in the GeoPackage or EARF are kept |
+| Export wrote nothing | The city/mun subfolder must already exist under the **Export Folder:** |
+| Duplicate UUIDs in the GeoPackage | Use **Resolve Duplicate UUIDs** on the **GeoPackage** sub-tab |
+
+## Related tools
+
+- [EARF Post-Processing (v2)](earf_post_processing_v2.md)
+- [\[TEST\] EARF Inconsistency Checks](test_earf_inconsistency.md)
+- [\[TEST\] EARF Post Inconsistency Checks](test_earf_post_inconsistency_checks.md)
+- [\[TEST\] EARF Post Counter-Check](test_earf_post_counter_check.md)
+
+## For developers
+
+The launcher reloads the `_coprocessing` modules and opens `COProcessingDialog`. Helpers in
+`gmd_processing_tools/_coprocessing/`:
+
+| Module | Role |
+|--------|------|
+| `core/algorithm.py` | Geocode building, matching, recoding, flags |
+| `core/prelim_earf_validator.py` | Prelim EARF validation checks |
+| `core/gpkg_validator.py` | GeoPackage consistency check |
+| `core/output_qa.py` | QA audit of deliverables |
+| `db/database.py` | SQLite databases |
+| `db/gpkg_manager.py` | GeoPackage import / handling |
+| `ui/dialog.py` | Main window |
+| `ui/qa_dialog.py` | QA audit window |
