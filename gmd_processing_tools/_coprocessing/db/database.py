@@ -232,10 +232,59 @@ def is_version_dir(dir_name: str) -> bool:
     return False
 
 
-def find_gpkg_files_in_folder(folder_path: str, recursive: bool = False, pattern: str = "_latest") -> List[str]:
+def deduplicate_gpkg_files_by_pppmm(file_paths: List[str]) -> List[str]:
     """
-    Scans folder_path for all GeoPackage files (.gpkg / .sqlite)
-    matching pattern (default: '_latest', e.g. '*_latest.gpkg'),
+    When multiple GeoPackage files share the same 5-digit <pppmm> filename prefix,
+    prioritizes files matching '*ea2026_CO.gpkg' (case-insensitive), then keeps
+    the file with the latest modification timestamp (os.path.getmtime), breaking
+    exact timestamp ties in favor of '*_latest*' filenames.
+    Files without a 5-digit <pppmm> prefix are preserved as-is.
+    """
+    if not file_paths:
+        return []
+
+    best_by_pppmm: Dict[str, Tuple[int, float, int, str]] = {}
+    no_prefix_files: List[str] = []
+    seen_paths = set()
+
+    for fpath in file_paths:
+        if not fpath:
+            continue
+        norm_p = os.path.normcase(os.path.abspath(fpath))
+        if norm_p in seen_paths:
+            continue
+        seen_paths.add(norm_p)
+
+        bname = os.path.basename(fpath)
+        m = re.match(r"^(?:v\d+[-_])?(\d{5})(?:[_.\-\s]|$)", bname, re.IGNORECASE)
+        if not m:
+            no_prefix_files.append(fpath)
+            continue
+
+        pppmm = m.group(1)
+        bname_low = bname.lower()
+        is_co_tag = 1 if (bname_low.endswith("ea2026_co.gpkg") or "ea2026_co" in bname_low) else 0
+        try:
+            mtime = os.path.getmtime(fpath)
+        except Exception:
+            mtime = 0.0
+        is_latest_tag = 1 if "_latest" in bname_low else 0
+
+        score = (is_co_tag, mtime, is_latest_tag)
+        prev = best_by_pppmm.get(pppmm)
+        if prev is None or score > prev[:3]:
+            best_by_pppmm[pppmm] = (is_co_tag, mtime, is_latest_tag, fpath)
+
+    # Preserve deterministic sorted order
+    result = [v[3] for v in best_by_pppmm.values()] + no_prefix_files
+    result.sort(key=lambda p: os.path.basename(p).lower())
+    return result
+
+
+def find_gpkg_files_in_folder(folder_path: str, recursive: bool = False, pattern: str = "") -> List[str]:
+    """
+    Scans folder_path for all GeoPackage files (.gpkg / .sqlite),
+    optionally filtering by filename pattern (e.g. '_latest' for '*_latest.gpkg'),
     excluding temporary files ('~$') and 'versions' directories.
     If pattern is provided but yields 0 matching files, it falls back
     to returning all valid GeoPackage files found.
@@ -264,9 +313,9 @@ def find_gpkg_files_in_folder(folder_path: str, recursive: bool = False, pattern
     if target_pattern:
         pattern_matches = [f for f in candidate_files if target_pattern in os.path.basename(f).lower()]
         if pattern_matches:
-            return pattern_matches
+            return deduplicate_gpkg_files_by_pppmm(pattern_matches)
 
-    return candidate_files
+    return deduplicate_gpkg_files_by_pppmm(candidate_files)
 
 
 REQUIRED_GPKG_COLUMNS = [
@@ -1161,24 +1210,24 @@ def export_matched_to_excel(
     cell_a3.border = thin_border
 
     if is_pcd:
-        # PCD: 2024 EARF covers Old Geocode to Name (Cols B to H, cols 2 to 8)
-        ws1.merge_cells("B3:H3")
+        # PCD: 2024 EARF covers Old Geocode to Number of EAs (Cols B to G, cols 2 to 7)
+        ws1.merge_cells("B3:G3")
         ws1["B3"] = "2024 EARF"
         ws1["B3"].font = font_group_header
         ws1["B3"].alignment = center_align
 
-        for c in range(2, 9):
+        for c in range(2, 8):
             cell = ws1.cell(row=3, column=c)
             cell.fill = fill_green_grp
             cell.border = thin_border
 
-        # PCD: 2026 Preliminary EA covers Final EA Code, Household Count, Building Count, Remarks (Cols I to L, cols 9 to 12)
-        ws1.merge_cells("I3:L3")
-        ws1["I3"] = "2026 Preliminary EA"
-        ws1["I3"].font = font_group_header
-        ws1["I3"].alignment = center_align
+        # PCD: 2026 Final EA covers Name, Final EA Code, Household Count, Building Count, Remarks (Cols H to L, cols 8 to 12)
+        ws1.merge_cells("H3:L3")
+        ws1["H3"] = "2026 Final EA"
+        ws1["H3"].font = font_group_header
+        ws1["H3"].alignment = center_align
 
-        for c in range(9, 13):
+        for c in range(8, 13):
             cell = ws1.cell(row=3, column=c)
             cell.fill = fill_blue_grp
             cell.border = thin_border
@@ -1235,7 +1284,7 @@ def export_matched_to_excel(
         cell.alignment = wrap_center_align
         if idx == 1:
             cell.fill = fill_neutral_gray
-        elif (is_pcd and idx <= 8) or (not is_pcd and idx <= 9):
+        elif (is_pcd and idx <= 7) or (not is_pcd and idx <= 9):
             cell.fill = fill_green_grp
         else:
             cell.fill = fill_blue_grp
@@ -1265,7 +1314,7 @@ def export_matched_to_excel(
         cell.alignment = center_align
         if idx == 1:
             cell.fill = fill_neutral_gray
-        elif (is_pcd and idx <= 8) or (not is_pcd and idx <= 9):
+        elif (is_pcd and idx <= 7) or (not is_pcd and idx <= 9):
             cell.fill = fill_green_grp
         else:
             cell.fill = fill_blue_grp
@@ -1538,12 +1587,11 @@ def export_matched_to_excel(
                     if is_absorbed:
                         continue
                     effective_name_ean = final_ea or prelim_ea or ean_raw
-                    old_ea_gc = f"{p_c.zfill(3)}{m_c.zfill(2)}{b_code.zfill(3)}{ean_raw.zfill(6)}"
-                    # PCD: Kept Household Count and Building Count from 2026 Preliminary EA (Cols J & K).
-                    # Columns H (2024 HH Count), I (2024 Bldg Count), J (Prelim EA), N (EA Type), O (Source Year) removed.
-                    # Column Remarks has values cleared. Added Old Geocode at left side of Prov column.
+                    pcd_col_f = prelim_ea or ean_raw
+                    old_ea_gc = f"{p_c.zfill(3)}{m_c.zfill(2)}{b_code.zfill(3)}{pcd_col_f.zfill(6)}"
+                    # PCD: Col B concatenates Cols C, D, E, F; Col F (EA) takes new_enumeration_area_code from Geocode Matching; Col H (Name) is in 2026 Preliminary EA group.
                     ea_row_vals = [
-                        ea_gc, old_ea_gc, p_c, m_c, b_code, ean_raw, 1,
+                        ea_gc, old_ea_gc, p_c, m_c, b_code, pcd_col_f, 1,
                         f"EA {effective_name_ean}",
                         final_ea,
                         int(e_hh_val) if str(e_hh_val).isdigit() else e_hh_val,
@@ -1552,9 +1600,9 @@ def export_matched_to_excel(
                     ]
                 elif is_absorbed:
                     # Absorbed EA in Final EARF: columns J, K, L, and M have NO values
-                    effective_name_ean = ean_raw
+                    effective_name_ean = final_ea or ean_raw
                     ea_row_vals = [
-                        ea_gc, p_c, m_c, b_code, ean_raw, 1,
+                        ea_gc, p_c, m_c, b_code, final_ea or ean_raw, 1,
                         f"EA {effective_name_ean}",
                         int(p_hh_val) if str(p_hh_val).isdigit() else p_hh_val,
                         int(p_bldg_val) if str(p_bldg_val).isdigit() else p_bldg_val,
@@ -1562,9 +1610,9 @@ def export_matched_to_excel(
                         ea_t, src_y, rem_str
                     ]
                 else:
-                    effective_name_ean = final_ea or prelim_ea or ean_raw
+                    effective_name_ean = final_ea
                     ea_row_vals = [
-                        ea_gc, p_c, m_c, b_code, ean_raw, 1,
+                        ea_gc, p_c, m_c, b_code, final_ea, 1,
                         f"EA {effective_name_ean}",
                         int(p_hh_val) if str(p_hh_val).isdigit() else p_hh_val,
                         int(p_bldg_val) if str(p_bldg_val).isdigit() else p_bldg_val,
@@ -2997,6 +3045,15 @@ class POPCENDatabase:
                 pcd_earf_size_str TEXT DEFAULT '',
                 pcd_earf_mtime REAL DEFAULT 0,
                 pcd_earf_mtime_str TEXT DEFAULT '',
+                gpkg_ea_count INTEGER DEFAULT -1,
+                gpkg_ea_mtime REAL DEFAULT 0,
+                final_earf_ea_count INTEGER DEFAULT -1,
+                final_earf_ea_mtime REAL DEFAULT 0,
+                mis_earf_ea_count INTEGER DEFAULT -1,
+                mis_earf_ea_mtime REAL DEFAULT 0,
+                pcd_earf_ea_count INTEGER DEFAULT -1,
+                pcd_earf_ea_mtime REAL DEFAULT 0,
+                ea_parity TEXT DEFAULT 'UNCHECKED',
                 subfolder_path TEXT DEFAULT '',
                 subfolder_exists INTEGER DEFAULT 0,
                 last_modified REAL DEFAULT 0,
@@ -3015,6 +3072,20 @@ class POPCENDatabase:
                 cur.execute("ALTER TABLE dashboard_monitoring_records ADD COLUMN pcd_earf_size_str TEXT DEFAULT '';")
                 cur.execute("ALTER TABLE dashboard_monitoring_records ADD COLUMN pcd_earf_mtime REAL DEFAULT 0;")
                 cur.execute("ALTER TABLE dashboard_monitoring_records ADD COLUMN pcd_earf_mtime_str TEXT DEFAULT '';")
+
+            for ea_col, ea_def in (
+                ("gpkg_ea_count", "INTEGER DEFAULT -1"),
+                ("gpkg_ea_mtime", "REAL DEFAULT 0"),
+                ("final_earf_ea_count", "INTEGER DEFAULT -1"),
+                ("final_earf_ea_mtime", "REAL DEFAULT 0"),
+                ("mis_earf_ea_count", "INTEGER DEFAULT -1"),
+                ("mis_earf_ea_mtime", "REAL DEFAULT 0"),
+                ("pcd_earf_ea_count", "INTEGER DEFAULT -1"),
+                ("pcd_earf_ea_mtime", "REAL DEFAULT 0"),
+                ("ea_parity", "TEXT DEFAULT 'UNCHECKED'"),
+            ):
+                if ea_col not in dmr_cols:
+                    cur.execute(f"ALTER TABLE dashboard_monitoring_records ADD COLUMN {ea_col} {ea_def};")
 
             cur.execute("CREATE INDEX IF NOT EXISTS idx_dash_reg ON dashboard_monitoring_records(region);")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_dash_prv ON dashboard_monitoring_records(province);")
@@ -3482,6 +3553,9 @@ class POPCENDatabase:
 
         for f_idx, fpath in enumerate(valid_files):
             fname = os.path.basename(fpath)
+            m_prefix = re.match(r"^(\d{3})(\d{2})_", fname)
+            file_prov = m_prefix.group(1) if m_prefix else ""
+            file_mun = m_prefix.group(2) if m_prefix else ""
             if progress_callback:
                 pct = int((f_idx / total_files) * 85)
                 if progress_callback(pct, f"Parsing POPCEN ({f_idx + 1}/{total_files}): {fname}...") is False:
@@ -3852,6 +3926,9 @@ class POPCENDatabase:
 
         for f_idx, fpath in enumerate(valid_files):
             fname = os.path.basename(fpath)
+            m_prefix = re.match(r"^(\d{3})(\d{2})_", fname)
+            file_prov = m_prefix.group(1) if m_prefix else ""
+            file_mun = m_prefix.group(2) if m_prefix else ""
             if progress_callback:
                 pct = int((f_idx / total_files) * 60)
                 if progress_callback(pct, f"Parsing file ({f_idx + 1}/{total_files}): {fname}...") is False:
@@ -3878,10 +3955,20 @@ class POPCENDatabase:
                     mun = _get_val(["mun", "city_mun", "mun_code", "m_code"])
                     brgy = _get_val(["brgy", "barangay", "brgy_code"])
                     ea = _get_val(["ea", "ean", "ea_code"])
+                    if ea:
+                        ea = re.sub(r"^ea\s+", "", ea, flags=re.IGNORECASE).strip()
+
+                    if (not prov or prov == "000") and file_prov and file_prov != "000":
+                        prov = file_prov
+                    if not mun and file_mun:
+                        mun = file_mun
 
                     gc = _get_val(["geocode", "psgc_ea"])
+                    if gc and gc.startswith("000") and file_prov and file_prov != "000" and len(gc) >= 8:
+                        m_part = file_mun if (gc[3:5] == "00" and file_mun and file_mun != "00") else gc[3:5]
+                        gc = f"{file_prov}{m_part}{gc[5:]}"
                     if not gc and (prov or mun or brgy or ea):
-                        gc = build_geocode(row.to_dict(), GPKG_EARF_FIELDS)
+                        gc = build_geocode({"prov": prov, "mun": mun, "brgy": brgy, "ea": ea}, GPKG_EARF_FIELDS)
 
                     ne_code = _get_val(["new enumeration area code (2026)", "new enumeration area code", "new ea code (2026)", "new ea code", "new_ean", "new_ea_code", "code"])
                     ne_str = str(ne_code or "").strip().replace(".0", "")
@@ -4537,6 +4624,7 @@ class POPCENDatabase:
         Returns (total_imported_records, files_count).
         """
         valid_files = [f for f in file_list if f and os.path.exists(f)]
+        valid_files = deduplicate_gpkg_files_by_pppmm(valid_files)
         if not valid_files:
             return 0, 0
 
@@ -4556,6 +4644,9 @@ class POPCENDatabase:
 
         for f_idx, fpath in enumerate(valid_files):
             fname = os.path.basename(fpath)
+            m_prefix = re.match(r"^(\d{3})(\d{2})_", fname)
+            file_prov = m_prefix.group(1) if m_prefix else ""
+            file_mun = m_prefix.group(2) if m_prefix else ""
             if progress_callback:
                 pct = int((f_idx / total_files) * 60)
                 if progress_callback(pct, f"Reading GPKG ({f_idx + 1}/{total_files}): {fname}...") is False:
@@ -4701,6 +4792,27 @@ class POPCENDatabase:
                 cur.execute("DELETE FROM gpkg_records")
                 conn.commit()
             else:
+                # Replace any existing records for the same <pppmm> being imported so appending updates doesn't duplicate
+                incoming_pppmms = set()
+                for rec in all_records:
+                    gc_v = str(rec.get("geocode") or "").strip()
+                    sf_v = os.path.basename(str(rec.get("source_file") or "").strip())
+                    m_sf = re.match(r"^(?:v\d+[-_])?(\d{5})(?:[_.\-\s]|$)", sf_v, re.IGNORECASE)
+                    if m_sf:
+                        incoming_pppmms.add(m_sf.group(1))
+                    elif len(gc_v) >= 5 and gc_v[:5].isdigit() and gc_v[:5] != "00000":
+                        incoming_pppmms.add(gc_v[:5])
+                if incoming_pppmms:
+                    p_list = sorted(incoming_pppmms)
+                    for i in range(0, len(p_list), 400):
+                        chunk = p_list[i : i + 400]
+                        placeholders_p = ",".join(["?"] * len(chunk))
+                        cur.execute(
+                            f"DELETE FROM gpkg_records WHERE SUBSTR(geocode, 1, 5) IN ({placeholders_p})",
+                            chunk,
+                        )
+                    conn.commit()
+
                 cur.execute("SELECT DISTINCT map_uuid FROM gpkg_records WHERE map_uuid IS NOT NULL AND map_uuid != ''")
                 for row in cur.fetchall():
                     u_db = str(row[0]).strip()
@@ -5559,7 +5671,7 @@ class POPCENDatabase:
                 """)
                 for r in cur.fetchall():
                     c = str(r[0]).strip()
-                    if len(c) == 5 and c != "00000":
+                    if len(c) == 5 and c.isdigit() and c != "00000":
                         codes.add(c)
 
         if self.is_gpkg_populated():
@@ -5575,7 +5687,7 @@ class POPCENDatabase:
                 """)
                 for r in cur.fetchall():
                     c = str(r[0]).strip()
-                    if len(c) == 5 and c != "00000":
+                    if len(c) == 5 and c.isdigit() and c != "00000":
                         codes.add(c)
 
         if not codes:
@@ -5591,7 +5703,7 @@ class POPCENDatabase:
                 """)
                 for r in cur.fetchall():
                     c = str(r[0]).strip()
-                    if len(c) == 5 and c != "00000":
+                    if len(c) == 5 and c.isdigit() and c != "00000":
                         codes.add(c)
 
         if not codes:
@@ -5672,7 +5784,7 @@ class POPCENDatabase:
             """)
             for r in cur.fetchall():
                 c = str(r[0]).strip()
-                if len(c) == 5 and c != "00000":
+                if len(c) == 5 and c.isdigit() and c != "00000":
                     codes.add(c)
 
         if not codes:
@@ -5908,6 +6020,17 @@ class POPCENDatabase:
         reg_name = hier.get("region", "")
         pppmm = str(city_mun_code)[:5] if len(str(city_mun_code)) >= 5 else str(city_mun_code)
 
+        def _norm_mun_exact(s: str) -> str:
+            txt = str(s or "").strip().lower()
+            txt = re.sub(r"^\d{5}\s*[-_.\s]*", "", txt)
+            txt = re.sub(r"\s*\([^)]*\)", "", txt)
+            txt = re.sub(r"^(?:city\s+of|municipality\s+of)\s+", "", txt)
+            txt = re.sub(r"\s+(?:city|municipality)$", "", txt)
+            return _clean_hier_name(txt)
+
+        target_mun_clean = _clean_hier_name(mun_name)
+        target_mun_norm = _norm_mun_exact(mun_name)
+
         # Fast-path: check cached subfolder_path in dashboard_monitoring_records before walking root_dir
         try:
             norm_root = os.path.normcase(os.path.abspath(root_dir))
@@ -5921,42 +6044,60 @@ class POPCENDatabase:
                 if row and row[0]:
                     cached_path = str(row[0]).strip()
                     if os.path.normcase(os.path.abspath(cached_path)).startswith(norm_root) and os.path.isdir(cached_path):
-                        return cached_path
+                        c_base = os.path.basename(cached_path)
+                        c_norm = _norm_mun_exact(c_base)
+                        if (pppmm and re.search(rf"(?<!\d){re.escape(pppmm)}(?!\d)", c_base)) or (
+                            target_mun_norm and c_norm == target_mun_norm
+                        ):
+                            return cached_path
         except Exception:
             pass
 
         tree = self._get_root_subfolders_tree(root_dir)
+        exact_clean_count = (
+            sum(1 for _, fn, _, _, _, is_l in tree if is_l and _clean_hier_name(fn) == target_mun_clean)
+            if target_mun_clean
+            else 0
+        )
         best_match = None
         best_score = 0
 
         for dirpath, folder_name, parent_name, gp_name, filenames, is_leaf in tree:
             score = 0
+            is_unique_exact = False
 
             # 1. 5-digit code match in folder name (e.g. '01915 - San Pedro', '01915_san_pedro', '01915')
-            if pppmm and pppmm in folder_name:
-                score += 80
+            if pppmm and re.search(rf"(?<!\d){re.escape(pppmm)}(?!\d)", folder_name):
+                score += 100
                 if folder_name.startswith(pppmm):
                     score += 20
 
-            # 2. City / Municipality name match
+            # 2. Exact / normalized City or Municipality name match (no loose substring matching)
             if mun_name:
-                if _clean_hier_name(folder_name) == _clean_hier_name(mun_name):
+                fn_clean = _clean_hier_name(folder_name)
+                fn_norm = _norm_mun_exact(folder_name)
+                if fn_clean and fn_clean == target_mun_clean:
+                    score += 140
+                    if is_leaf and exact_clean_count == 1:
+                        is_unique_exact = True
+                elif fn_norm and target_mun_norm and fn_norm == target_mun_norm:
                     score += 120
-                elif _match_hier_names(folder_name, mun_name):
-                    score += 65
 
-            # 3. Existing deliverables or files with 5-digit code prefix inside folder
-            if pppmm and any(f.startswith(f"{pppmm}_") or f.startswith(f"{pppmm}.") for f in filenames):
-                score += 90
+            # 3. Tie-breaker only when folder already matched by code or exact name
+            if score > 0 and pppmm and any(f.startswith(f"{pppmm}_") or f.startswith(f"{pppmm}.") for f in filenames):
+                score += 10
 
             if score > 0:
-                if prov_name and _match_hier_names(parent_name, prov_name):
-                    score += 30
+                if prov_name and parent_name:
+                    if _match_hier_names(parent_name, prov_name):
+                        score += 40
+                    elif not is_unique_exact and not (reg_name and _match_hier_names(parent_name, reg_name)):
+                        score -= 80
                 if reg_name:
                     top_dir = os.path.relpath(dirpath, root_dir).split(os.sep)[0]
                     if _match_hier_names(gp_name, reg_name) or _match_hier_names(top_dir, reg_name):
                         score += 40
-                    elif any(kw in top_dir.lower() for kw in ("region", "ncr", "car", "barmm")):
+                    elif not is_unique_exact and any(kw in top_dir.lower() for kw in ("region", "ncr", "car", "barmm")):
                         score -= 40
                 if is_leaf:
                     score += 15
@@ -5965,7 +6106,7 @@ class POPCENDatabase:
                     best_score = score
                     best_match = dirpath
 
-        if best_score >= 60:
+        if best_score >= 80:
             return best_match
 
         return None
@@ -6502,6 +6643,12 @@ class POPCENDatabase:
             eff_hh = hhcount if hhcount != "" else (to_whole_number_str(matched_db.get("household_count") or matched_db.get("earf_household_count") or "").replace(".0", "").strip() if matched_db else "")
             eff_bldg = bldgcount if bldgcount != "" else (to_whole_number_str(matched_db.get("building_count") or matched_db.get("earf_building_count") or "").replace(".0", "").strip() if matched_db else "")
 
+            matched_new_ean = to_whole_number_str(
+                (matched_db.get("new_enumeration_area_code") or matched_db.get("new_ean") or "") if matched_db else ""
+            ).replace(".0", "").strip()
+            if matched_new_ean.isdigit() and len(matched_new_ean) < 6:
+                matched_new_ean = matched_new_ean.zfill(6)
+
             rec = {
                 "map_uuid": m_uuid,
                 "geocode": ea_gc or f"{bgy_gc}{final_ean}",
@@ -6513,8 +6660,8 @@ class POPCENDatabase:
                 "ean": orig_2024_ea or final_ean,
                 "final_ean": final_ean,
                 "recoded_ean": final_ean,
-                "new_enumeration_area_code": code_val or (matched_db.get("new_enumeration_area_code") if matched_db else "") or final_ean,
-                "new_ean": code_val or final_ean,
+                "new_enumeration_area_code": matched_new_ean or code_val or final_ean,
+                "new_ean": matched_new_ean or code_val or final_ean,
                 "name": name_val,
                 "geographic_name": brgy_name or (matched_db.get("geographic_name") if matched_db else ""),
                 "areaname": brgy_name or (matched_db.get("areaname") if matched_db else ""),
@@ -6960,10 +7107,18 @@ class POPCENDatabase:
                     except Exception:
                         pass
 
+            def _is_mis_file(fname: str) -> bool:
+                fl = fname.lower()
+                return "final_earf" not in fl and bool(re.search(r"(?:^|[_\-\s])mis(?:[_\-\s.]|$)", fl))
+
+            def _is_pcd_file(fname: str) -> bool:
+                fl = fname.lower()
+                return "final_earf" not in fl and bool(re.search(r"(?:^|[_\-\s])pcd(?:[_\-\s.]|$)", fl))
+
             # 2. Final EARF Excel
             if not earf_data["exists"]:
                 excel_cands = [f for f in entries if f.lower().endswith((".xlsx", ".xls")) and not f.startswith("~$") and not f.startswith("._")]
-                earf_cands = [f for f in excel_cands if "mis" not in f.lower() and "pcd" not in f.lower()]
+                earf_cands = [f for f in excel_cands if not _is_mis_file(f) and not _is_pcd_file(f)]
                 best_earf = None
                 if earf_cands:
                     for f in earf_cands:
@@ -7004,15 +7159,15 @@ class POPCENDatabase:
             # 3. MIS EARF Excel
             if not mis_data["exists"]:
                 excel_cands = [f for f in entries if f.lower().endswith((".xlsx", ".xls")) and not f.startswith("~$") and not f.startswith("._")]
-                mis_cands = [f for f in excel_cands if "mis" in f.lower()]
+                mis_cands = [f for f in excel_cands if _is_mis_file(f)]
                 best_mis = None
                 if mis_cands:
                     for f in mis_cands:
-                        if f.startswith(pppmm) and "mis" in f.lower():
+                        if f.startswith(pppmm) and _is_mis_file(f):
                             best_mis = f; break
                     if not best_mis:
                         for f in mis_cands:
-                            if "mis" in f.lower() and (clean_cm in f.lower() or is_specific):
+                            if _is_mis_file(f) and (clean_cm in f.lower() or is_specific):
                                 best_mis = f; break
                     if not best_mis and is_specific:
                         best_mis = mis_cands[0]
@@ -7037,15 +7192,15 @@ class POPCENDatabase:
             # 4. PCD EARF Excel
             if not pcd_data["exists"]:
                 excel_cands = [f for f in entries if f.lower().endswith((".xlsx", ".xls")) and not f.startswith("~$") and not f.startswith("._")]
-                pcd_cands = [f for f in excel_cands if "pcd" in f.lower()]
+                pcd_cands = [f for f in excel_cands if _is_pcd_file(f)]
                 best_pcd = None
                 if pcd_cands:
                     for f in pcd_cands:
-                        if f.startswith(pppmm) and "pcd" in f.lower():
+                        if f.startswith(pppmm) and _is_pcd_file(f):
                             best_pcd = f; break
                     if not best_pcd:
                         for f in pcd_cands:
-                            if "pcd" in f.lower() and (clean_cm in f.lower() or is_specific):
+                            if _is_pcd_file(f) and (clean_cm in f.lower() or is_specific):
                                 best_pcd = f; break
                     if not best_pcd and is_specific:
                         best_pcd = pcd_cands[0]
@@ -7444,6 +7599,39 @@ class POPCENDatabase:
         pcd_cnt = sum(1 for r in all_records if r.get("pcd_earf", {}).get("exists"))
         pct_comp = round((comp / FIXED_TOTAL_CITIES_MUN * 100), 1)
 
+        # Preserve cached EA parity counts when file mtimes have not changed
+        try:
+            cached_ea = {}
+            with self._get_connection() as conn:
+                for row in conn.execute(
+                    "SELECT city_mun_code, gpkg_ea_count, gpkg_ea_mtime, "
+                    "final_earf_ea_count, final_earf_ea_mtime, "
+                    "mis_earf_ea_count, mis_earf_ea_mtime, "
+                    "pcd_earf_ea_count, pcd_earf_ea_mtime "
+                    "FROM dashboard_monitoring_records"
+                ).fetchall():
+                    cached_ea[str(row[0])] = row[1:]
+            for r in all_records:
+                c_row = cached_ea.get(str(r.get("code") or ""))
+                if not c_row:
+                    continue
+                g_c, g_mt, fe_c, fe_mt, me_c, me_mt, pe_c, pe_mt = c_row
+                if r["gpkg"]["exists"] and g_c is not None and g_c >= 0 and abs((r["gpkg"].get("mtime") or 0.0) - (g_mt or 0.0)) < 0.01:
+                    r["gpkg"]["ea_count"] = int(g_c)
+                    r["gpkg"]["ea_mtime"] = float(g_mt or 0.0)
+                if r["final_earf"]["exists"] and fe_c is not None and fe_c >= 0 and abs((r["final_earf"].get("mtime") or 0.0) - (fe_mt or 0.0)) < 0.01:
+                    r["final_earf"]["ea_count"] = int(fe_c)
+                    r["final_earf"]["ea_mtime"] = float(fe_mt or 0.0)
+                if r["mis_earf"]["exists"] and me_c is not None and me_c >= 0 and abs((r["mis_earf"].get("mtime") or 0.0) - (me_mt or 0.0)) < 0.01:
+                    r["mis_earf"]["ea_count"] = int(me_c)
+                    r["mis_earf"]["ea_mtime"] = float(me_mt or 0.0)
+                if r.get("pcd_earf", {}).get("exists") and pe_c is not None and pe_c >= 0 and abs((r["pcd_earf"].get("mtime") or 0.0) - (pe_mt or 0.0)) < 0.01:
+                    r["pcd_earf"]["ea_count"] = int(pe_c)
+                    r["pcd_earf"]["ea_mtime"] = float(pe_mt or 0.0)
+                r["ea_parity"] = self.compute_ea_parity(r)
+        except Exception:
+            pass
+
         # Persist scan results in SQLite so the dashboard keeps the records across sessions
         try:
             self.save_monitoring_records(all_records, root_dir)
@@ -7531,6 +7719,11 @@ class POPCENDatabase:
                     final_earf_exists, final_earf_filename, final_earf_path, final_earf_size, final_earf_size_str, final_earf_mtime, final_earf_mtime_str,
                     mis_earf_exists, mis_earf_filename, mis_earf_path, mis_earf_size, mis_earf_size_str, mis_earf_mtime, mis_earf_mtime_str,
                     pcd_earf_exists, pcd_earf_filename, pcd_earf_path, pcd_earf_size, pcd_earf_size_str, pcd_earf_mtime, pcd_earf_mtime_str,
+                    gpkg_ea_count, gpkg_ea_mtime,
+                    final_earf_ea_count, final_earf_ea_mtime,
+                    mis_earf_ea_count, mis_earf_ea_mtime,
+                    pcd_earf_ea_count, pcd_earf_ea_mtime,
+                    ea_parity,
                     subfolder_path, subfolder_exists, last_modified, last_modified_str, last_scanned
                 ) VALUES (
                     ?, ?, ?, ?, ?, ?,
@@ -7538,6 +7731,11 @@ class POPCENDatabase:
                     ?, ?, ?, ?, ?, ?, ?,
                     ?, ?, ?, ?, ?, ?, ?,
                     ?, ?, ?, ?, ?, ?, ?,
+                    ?, ?,
+                    ?, ?,
+                    ?, ?,
+                    ?, ?,
+                    ?,
                     ?, ?, ?, ?, CURRENT_TIMESTAMP
                 );
                 """
@@ -7586,6 +7784,15 @@ class POPCENDatabase:
                         pe.get("size_str") or "",
                         pe.get("mtime") or 0.0,
                         pe.get("mtime_str") or "",
+                        g.get("ea_count") if g.get("ea_count") is not None else -1,
+                        g.get("ea_mtime") or 0.0,
+                        fe.get("ea_count") if fe.get("ea_count") is not None else -1,
+                        fe.get("ea_mtime") or 0.0,
+                        me.get("ea_count") if me.get("ea_count") is not None else -1,
+                        me.get("ea_mtime") or 0.0,
+                        pe.get("ea_count") if pe.get("ea_count") is not None else -1,
+                        pe.get("ea_mtime") or 0.0,
+                        r.get("ea_parity") or self.compute_ea_parity(r),
                         r.get("folder_path") or r.get("subfolder_path") or "",
                         1 if r.get("folder_exists") or r.get("subfolder_exists") else 0,
                         r.get("last_modified") or 0.0,
@@ -7641,6 +7848,8 @@ class POPCENDatabase:
                             "mtime": r_dict.get("gpkg_mtime", 0.0),
                             "mtime_str": r_dict.get("gpkg_mtime_str", ""),
                             "feature_count": r_dict.get("gpkg_feature_count", 0),
+                            "ea_count": r_dict.get("gpkg_ea_count") if r_dict.get("gpkg_ea_count") is not None else -1,
+                            "ea_mtime": r_dict.get("gpkg_ea_mtime") or 0.0,
                         },
                         "final_earf": {
                             "exists": fe_exists,
@@ -7650,6 +7859,8 @@ class POPCENDatabase:
                             "size_str": r_dict.get("final_earf_size_str", ""),
                             "mtime": r_dict.get("final_earf_mtime", 0.0),
                             "mtime_str": r_dict.get("final_earf_mtime_str", ""),
+                            "ea_count": r_dict.get("final_earf_ea_count") if r_dict.get("final_earf_ea_count") is not None else -1,
+                            "ea_mtime": r_dict.get("final_earf_ea_mtime") or 0.0,
                         },
                         "mis_earf": {
                             "exists": me_exists,
@@ -7659,6 +7870,8 @@ class POPCENDatabase:
                             "size_str": r_dict.get("mis_earf_size_str", ""),
                             "mtime": r_dict.get("mis_earf_mtime", 0.0),
                             "mtime_str": r_dict.get("mis_earf_mtime_str", ""),
+                            "ea_count": r_dict.get("mis_earf_ea_count") if r_dict.get("mis_earf_ea_count") is not None else -1,
+                            "ea_mtime": r_dict.get("mis_earf_ea_mtime") or 0.0,
                         },
                         "pcd_earf": {
                             "exists": pe_exists,
@@ -7668,7 +7881,10 @@ class POPCENDatabase:
                             "size_str": r_dict.get("pcd_earf_size_str", ""),
                             "mtime": r_dict.get("pcd_earf_mtime", 0.0),
                             "mtime_str": r_dict.get("pcd_earf_mtime_str", ""),
+                            "ea_count": r_dict.get("pcd_earf_ea_count") if r_dict.get("pcd_earf_ea_count") is not None else -1,
+                            "ea_mtime": r_dict.get("pcd_earf_ea_mtime") or 0.0,
                         },
+                        "ea_parity": r_dict.get("ea_parity") or "UNCHECKED",
                         "folder_path": r_dict.get("subfolder_path", ""),
                         "subfolder_path": r_dict.get("subfolder_path", ""),
                         "folder_exists": bool(r_dict.get("subfolder_exists")),
@@ -7681,6 +7897,109 @@ class POPCENDatabase:
         except Exception as e:
             print(f"Error loading saved monitoring records: {e}")
             return []
+
+    @staticmethod
+    def count_gpkg_eas(gpkg_path: str) -> int:
+        """Returns polygon feature count in a GeoPackage file, or -1 on error."""
+        if not gpkg_path or not os.path.exists(gpkg_path):
+            return -1
+        try:
+            with sqlite3.connect(f"file:{gpkg_path}?mode=ro", uri=True) as gconn:
+                cur = gconn.cursor()
+                tbl_row = cur.execute(
+                    "SELECT table_name FROM gpkg_contents WHERE data_type = 'features' LIMIT 1"
+                ).fetchone()
+                if not tbl_row:
+                    return -1
+                tbl_name = str(tbl_row[0]).replace('"', '""')
+                cnt_row = cur.execute(f'SELECT COUNT(*) FROM "{tbl_name}"').fetchone()
+                return int(cnt_row[0]) if cnt_row else 0
+        except Exception:
+            return -1
+
+    @staticmethod
+    def count_excel_eas(xlsx_path: str, kind: str) -> int:
+        """
+        Counts 2026 EA rows in a deliverable Excel file:
+          - final_earf: rows >= 6 where Col K (idx 10, Final Enumeration Area Code) is non-empty
+          - pcd_earf:   rows >= 6 where Col I (idx 8, Final Enumeration Area Code) is non-empty
+          - mis_earf:   rows >= 2 where geographic_level (idx 10) == '5' or EA code (idx 5) != '000000'
+        Returns -1 if file does not exist or cannot be read.
+        """
+        if not xlsx_path or not os.path.exists(xlsx_path):
+            return -1
+        wb = None
+        try:
+            import openpyxl
+            wb = openpyxl.load_workbook(xlsx_path, read_only=True, data_only=True)
+            ws = wb.active
+            count = 0
+            if kind == "final_earf":
+                for row in ws.iter_rows(min_row=6, min_col=11, max_col=11, values_only=True):
+                    v = row[0]
+                    if v is not None and str(v).strip().lower() not in ("", "nan", "none", "null"):
+                        count += 1
+            elif kind == "pcd_earf":
+                for row in ws.iter_rows(min_row=6, min_col=9, max_col=9, values_only=True):
+                    v = row[0]
+                    if v is not None and str(v).strip().lower() not in ("", "nan", "none", "null"):
+                        count += 1
+            elif kind == "mis_earf":
+                for row in ws.iter_rows(min_row=2, min_col=6, max_col=11, values_only=True):
+                    ean_v = str(row[0] or "").strip() if len(row) > 0 else ""
+                    lvl_v = str(row[5] or "").strip() if len(row) > 5 else ""
+                    if lvl_v == "5" or (ean_v and ean_v != "000000" and ean_v.lower() not in ("ean", "nan", "none", "null")):
+                        count += 1
+            return count
+        except Exception:
+            return -1
+        finally:
+            if wb is not None:
+                try:
+                    wb.close()
+                except Exception:
+                    pass
+
+    @staticmethod
+    def compute_ea_parity(rec: Dict[str, Any]) -> str:
+        """Computes EA parity across existing deliverables: MATCH, MISMATCH, PARTIAL, or UNCHECKED."""
+        present_counts = []
+        for key in ("gpkg", "final_earf", "mis_earf", "pcd_earf"):
+            d = rec.get(key) or {}
+            if d.get("exists"):
+                cnt = d.get("ea_count", -1)
+                if cnt is None or int(cnt) < 0:
+                    return "UNCHECKED"
+                present_counts.append(int(cnt))
+        if not present_counts:
+            return "UNCHECKED"
+        if len(set(present_counts)) > 1:
+            return "MISMATCH"
+        return "MATCH" if len(present_counts) == 4 else "PARTIAL"
+
+    def verify_record_ea_counts(self, rec: Dict[str, Any], force: bool = False) -> Dict[str, Any]:
+        """Counts EAs for a single monitoring record (using mtime cache unless force=True)."""
+        g = rec.get("gpkg", {})
+        if g.get("exists") and g.get("path"):
+            mt = float(g.get("mtime") or 0.0)
+            if force or int(g.get("ea_count", -1)) < 0 or abs(mt - float(g.get("ea_mtime") or 0.0)) >= 0.01:
+                fc = g.get("feature_count")
+                cnt = int(fc) if (not force and fc is not None and int(fc) > 0) else self.count_gpkg_eas(g["path"])
+                if cnt < 0:
+                    cnt = self.count_gpkg_eas(g["path"])
+                g["ea_count"] = cnt
+                g["ea_mtime"] = mt
+
+        for key in ("final_earf", "mis_earf", "pcd_earf"):
+            d = rec.get(key, {})
+            if d.get("exists") and d.get("path"):
+                mt = float(d.get("mtime") or 0.0)
+                if force or int(d.get("ea_count", -1)) < 0 or abs(mt - float(d.get("ea_mtime") or 0.0)) >= 0.01:
+                    d["ea_count"] = self.count_excel_eas(d["path"], key)
+                    d["ea_mtime"] = mt
+
+        rec["ea_parity"] = self.compute_ea_parity(rec)
+        return rec
 
     def get_saved_monitoring_root_dir(self) -> str:
         """Retrieves the previously saved monitoring root directory."""

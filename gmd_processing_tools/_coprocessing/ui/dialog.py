@@ -1136,7 +1136,7 @@ class GpkgFileSelectionDialog(QDialog):
         if file_paths is not None:
             self.file_paths = file_paths
         else:
-            self.file_paths = find_gpkg_files_in_folder(folder_path, recursive=recursive, pattern="_latest")
+            self.file_paths = find_gpkg_files_in_folder(folder_path, recursive=recursive, pattern="")
 
         self.setWindowTitle("Select GeoPackage Files to Consolidate into Database")
         self.resize(840, 560)
@@ -1496,7 +1496,7 @@ class GpkgFileSelectionDialog(QDialog):
 
     def _on_subfolders_toggled(self, state):
         self.recursive = (state == Qt.Checked)
-        self.file_paths = find_gpkg_files_in_folder(self.folder_path, recursive=self.recursive, pattern="_latest")
+        self.file_paths = find_gpkg_files_in_folder(self.folder_path, recursive=self.recursive, pattern="")
         self._populate_table()
         self._apply_filter(self.txt_filter.text())
         self._update_selection_summary()
@@ -1725,6 +1725,46 @@ class MonitoringScanWorker(QThread):
                 self.finished_signal.emit(summary, "")
         except Exception as e:
             self.finished_signal.emit({}, str(e))
+
+
+class MonitoringEaVerifyWorker(QThread):
+    progress_signal = pyqtSignal(int, str)
+    finished_signal = pyqtSignal(int, int, str)
+
+    def __init__(self, db, records: list, root_dir: str = ""):
+        super().__init__()
+        self.db = db
+        self.records = records
+        self.root_dir = root_dir
+        self._is_cancelled = False
+
+    def cancel(self):
+        self._is_cancelled = True
+
+    def run(self):
+        try:
+            total = len(self.records)
+            mismatch_count = 0
+            checked = 0
+            for idx, rec in enumerate(self.records):
+                if self._is_cancelled:
+                    self.finished_signal.emit(checked, mismatch_count, "Cancelled")
+                    return
+                if idx % 20 == 0 or idx == total - 1:
+                    pct = int(((idx + 1) / max(total, 1)) * 95)
+                    m_name = rec.get("name") or rec.get("code") or ""
+                    self.progress_signal.emit(pct, f"Verifying EAs ({idx + 1:,}/{total:,}): {m_name}")
+                self.db.verify_record_ea_counts(rec)
+                checked += 1
+                if rec.get("ea_parity") == "MISMATCH":
+                    mismatch_count += 1
+
+            self.progress_signal.emit(98, "Saving verified EA counts...")
+            self.db.save_monitoring_records(self.records, self.root_dir)
+            self.progress_signal.emit(100, "EA verification complete.")
+            self.finished_signal.emit(checked, mismatch_count, "")
+        except Exception as e:
+            self.finished_signal.emit(0, 0, str(e))
 
 
 # --------------------------------------------------------------------------
@@ -2779,7 +2819,7 @@ class COProcessingDialog(QDialog):
             self.table_matching.setItem(row_idx, 3, gl_item)
 
             # 4: region_code
-            rc = str(r.get("region_code", "") or "") if is_in_pop else ""
+            rc = str(r.get("region_code", "") or "")
             rc_item = SmartTableWidgetItem(rc)
             rc_item.setFont(mono_font)
             rc_item.setTextAlignment(Qt.AlignCenter)
@@ -3124,6 +3164,74 @@ class COProcessingDialog(QDialog):
             # and must never be purged. POPCEN records are already filtered above
             # using WHERE geographic_level LIKE '%5 - EA%' or exclude_non_ea_levels().
 
+            # Helper to normalize region names/codes to 2-digit PSA region_code
+            def _region_name_to_code(reg_val):
+                s = str(reg_val or "").strip()
+                if not s:
+                    return ""
+                if s.isdigit():
+                    return s.zfill(2)
+                su = s.upper()
+                if "BARMM" in su or "BANGSAMORO" in su or "ARMM" in su:
+                    return "19"
+                if "NEGROS ISLAND" in su or "(NIR)" in su or su == "NIR":
+                    return "18"
+                if "MIMAROPA" in su or "IV-B" in su:
+                    return "17"
+                if "CARAGA" in su or "XIII" in su or "REGION 13" in su:
+                    return "16"
+                if "CORDILLERA" in su or "(CAR)" in su or su == "CAR":
+                    return "14"
+                if "NATIONAL CAPITAL" in su or "(NCR)" in su or su == "NCR":
+                    return "13"
+                if "SOCCSKSARGEN" in su or "XII" in su or "REGION 12" in su:
+                    return "12"
+                if "DAVAO" in su or "REGION XI" in su or "REGION 11" in su:
+                    return "11"
+                if "NORTHERN MINDANAO" in su or "REGION X" in su or "REGION 10" in su:
+                    return "10"
+                if "ZAMBOANGA" in su or "IX" in su or "REGION 9" in su:
+                    return "09"
+                if "EASTERN VISAYAS" in su or "VIII" in su or "REGION 8" in su:
+                    return "08"
+                if "CENTRAL VISAYAS" in su or "VII" in su or "REGION 7" in su:
+                    return "07"
+                if "WESTERN VISAYAS" in su or "VI" in su or "REGION 6" in su:
+                    return "06"
+                if "BICOL" in su or "REGION V" in su or "REGION 5" in su:
+                    return "05"
+                if "CALABARZON" in su or "IV-A" in su or "REGION 4A" in su:
+                    return "04"
+                if "CENTRAL LUZON" in su or "III" in su or "REGION 3" in su:
+                    return "03"
+                if "CAGAYAN VALLEY" in su or "II" in su or "REGION 2" in su:
+                    return "02"
+                if "ILOCOS" in su or "REGION I" in su or "REGION 1" in su:
+                    return "01"
+                return ""
+
+            # Build province_code -> region_code lookup from POPCEN and GPKG records
+            prov_to_reg_lookup = {}
+            if self.cmb_source_mode.currentIndex() == 0 and self.db.is_populated():
+                try:
+                    with self.db._get_connection() as conn:
+                        for p_c, r_c in conn.execute(
+                            "SELECT DISTINCT province_code, region_code FROM popcen_records "
+                            "WHERE province_code IS NOT NULL AND province_code != '' "
+                            "AND region_code IS NOT NULL AND region_code != ''"
+                        ).fetchall():
+                            prov_to_reg_lookup[str(p_c).strip().zfill(3)] = str(r_c).strip().zfill(2)
+                except Exception:
+                    pass
+            for g_gc, g_list in gpkg_list_dict.items():
+                p_c = str(g_gc[:3] if len(g_gc) >= 3 else "").strip()
+                if p_c and p_c != "000" and p_c not in prov_to_reg_lookup:
+                    for g_item in g_list:
+                        rc = _region_name_to_code(g_item.get("region") or g_item.get("region_code") or "")
+                        if rc:
+                            prov_to_reg_lookup[p_c] = rc
+                            break
+
             all_geocodes = sorted(list(set(popcen_list_dict.keys()) | set(earf_list_dict.keys()) | set(gpkg_list_dict.keys())))
             matched_records = []
 
@@ -3258,6 +3366,11 @@ class COProcessingDialog(QDialog):
                                 prov_code = prov_code or gc[2:5]
                                 mun_code = mun_code or gc[5:7]
                                 brgy_code = brgy_code or gc[7:10]
+
+                        if not reg_code and g_row:
+                            reg_code = _region_name_to_code(g_row.get("region") or g_row.get("region_code") or "")
+                        if not reg_code and prov_code and prov_code != "000":
+                            reg_code = prov_to_reg_lookup.get(prov_code.zfill(3), "")
 
                         # Inferred EAN from geocode or source rows
                         cand_ean = ""
@@ -3584,36 +3697,42 @@ class COProcessingDialog(QDialog):
         """Cancels the active DeliverablesExportWorker."""
         if hasattr(self, "deliverables_worker") and self.deliverables_worker and self.deliverables_worker.isRunning():
             self.deliverables_worker.cancel()
-        if hasattr(self, "export_progress_dlg") and self.export_progress_dlg:
-            self.export_progress_dlg.setLabelText("Cancelling export... please wait.")
+        if getattr(self, "export_progress_dlg", None) is not None:
+            try:
+                self.export_progress_dlg.setLabelText("Cancelling export... please wait.")
+            except RuntimeError:
+                self.export_progress_dlg = None
 
     def _on_deliverables_export_progress(self, pct: int, msg: str):
         """Handles live progress updates from DeliverablesExportWorker."""
-        if hasattr(self, "export_progress_dlg") and self.export_progress_dlg:
-            self.export_progress_dlg.setValue(pct)
+        if getattr(self, "export_progress_dlg", None) is not None:
+            try:
+                self.export_progress_dlg.setValue(pct)
 
-            # Compute time elapsed and estimated time remaining (ETA)
-            start_time = getattr(self, "_export_start_time", None)
-            if start_time:
-                elapsed = max(0.0, time.time() - start_time)
-                elapsed_str = format_time_duration(elapsed)
-                if pct > 0:
-                    total_est = elapsed / (pct / 100.0)
-                    rem = max(0.0, total_est - elapsed)
-                    rem_str = format_time_duration(rem)
-                    time_line = f"Estimated Time Remaining: ~{rem_str}  (Elapsed: {elapsed_str})"
+                # Compute time elapsed and estimated time remaining (ETA)
+                start_time = getattr(self, "_export_start_time", None)
+                if start_time:
+                    elapsed = max(0.0, time.time() - start_time)
+                    elapsed_str = format_time_duration(elapsed)
+                    if pct > 0:
+                        total_est = elapsed / (pct / 100.0)
+                        rem = max(0.0, total_est - elapsed)
+                        rem_str = format_time_duration(rem)
+                        time_line = f"Estimated Time Remaining: ~{rem_str}  (Elapsed: {elapsed_str})"
+                    else:
+                        time_line = f"Estimated Time Remaining: Estimating...  (Elapsed: {elapsed_str})"
                 else:
-                    time_line = f"Estimated Time Remaining: Estimating...  (Elapsed: {elapsed_str})"
-            else:
-                time_line = ""
+                    time_line = ""
 
-            display_text = f"{msg}\n{time_line}" if time_line else msg
-            self.export_progress_dlg.setLabelText(display_text)
+                display_text = f"{msg}\n{time_line}" if time_line else msg
+                self.export_progress_dlg.setLabelText(display_text)
 
-            # Dynamically state the City/Municipality in the progress dialog window title
-            if "Exporting " in msg and ":" in msg:
-                cm_title = msg.split(":")[0].strip()
-                self.export_progress_dlg.setWindowTitle(f"Exporting Final Deliverables - {cm_title}")
+                # Dynamically state the City/Municipality in the progress dialog window title
+                if "Exporting " in msg and ":" in msg:
+                    cm_title = msg.split(":")[0].strip()
+                    self.export_progress_dlg.setWindowTitle(f"Exporting Final Deliverables - {cm_title}")
+            except RuntimeError:
+                self.export_progress_dlg = None
         if hasattr(self, "btn_export_match_gpkg") and self.btn_export_match_gpkg:
             self.btn_export_match_gpkg.setText(f"Exporting {pct}%...")
 
@@ -3633,8 +3752,11 @@ class COProcessingDialog(QDialog):
         post_action_ask_canvas: bool = False
     ):
         """Cleans up the export dialog and presents results to the user."""
-        if hasattr(self, "export_progress_dlg") and self.export_progress_dlg:
-            self.export_progress_dlg.close()
+        if getattr(self, "export_progress_dlg", None) is not None:
+            try:
+                self.export_progress_dlg.close()
+            except RuntimeError:
+                pass
             self.export_progress_dlg = None
 
         if hasattr(self, "btn_export_match_gpkg") and self.btn_export_match_gpkg:
@@ -7708,17 +7830,17 @@ class COProcessingDialog(QDialog):
 
     def _browse_gpkg_folder(self):
         start_dir = self.txt_gpkg_folder.text().strip() or self._get_initial_gpkg_dir() or DEFAULT_GPKG_ROOT
-        folder = QFileDialog.getExistingDirectory(self, "Select Folder Containing GeoPackage Files (*_latest.gpkg)", start_dir)
+        folder = QFileDialog.getExistingDirectory(self, "Select Folder Containing GeoPackage Files (.gpkg)", start_dir)
         if not folder:
             return
 
         self.txt_gpkg_folder.setText(folder)
         recursive = self.chk_gpkg_recursive.isChecked()
-        gpkg_files = find_gpkg_files_in_folder(folder, recursive=recursive, pattern="_latest")
+        gpkg_files = find_gpkg_files_in_folder(folder, recursive=recursive, pattern="")
 
         # If non-recursive found no files, check if subfolders have files
         if not gpkg_files and not recursive:
-            sub_files = find_gpkg_files_in_folder(folder, recursive=True, pattern="_latest")
+            sub_files = find_gpkg_files_in_folder(folder, recursive=True, pattern="")
             if sub_files:
                 recursive = True
                 self.chk_gpkg_recursive.setChecked(True)
@@ -7726,7 +7848,7 @@ class COProcessingDialog(QDialog):
 
         if hasattr(self, "lbl_gpkg_table_info"):
             if gpkg_files:
-                self.lbl_gpkg_table_info.setText(f"Found {len(gpkg_files):,} GeoPackage file(s) (*_latest.gpkg). Ready to consolidate.")
+                self.lbl_gpkg_table_info.setText(f"Found {len(gpkg_files):,} GeoPackage file(s) (.gpkg). Ready to consolidate.")
             else:
                 self.lbl_gpkg_table_info.setText("Warning: No .gpkg files found in selected folder.")
 
@@ -7737,9 +7859,9 @@ class COProcessingDialog(QDialog):
             return
 
         recursive = self.chk_gpkg_recursive.isChecked()
-        gpkg_files = find_gpkg_files_in_folder(folder, recursive=recursive, pattern="_latest")
+        gpkg_files = find_gpkg_files_in_folder(folder, recursive=recursive, pattern="")
         if not gpkg_files and not recursive:
-            sub_files = find_gpkg_files_in_folder(folder, recursive=True, pattern="_latest")
+            sub_files = find_gpkg_files_in_folder(folder, recursive=True, pattern="")
             if sub_files:
                 recursive = True
                 self.chk_gpkg_recursive.setChecked(True)
@@ -8106,12 +8228,12 @@ class COProcessingDialog(QDialog):
         if not folder:
             return []
 
-        found = find_gpkg_files_in_folder(folder, recursive=True, pattern="_latest")
+        found = find_gpkg_files_in_folder(folder, recursive=True, pattern="")
         if not found:
             QMessageBox.warning(
                 self,
                 "No GeoPackages Found",
-                f"No GeoPackage (.gpkg) files matching '*_latest.gpkg*' found in directory:\n{folder}\n(subfolder 'versions' excluded)"
+                f"No GeoPackage (.gpkg) files found in directory:\n{folder}\n(subfolder 'versions' excluded)"
             )
             return []
         return found
@@ -9396,6 +9518,12 @@ class COProcessingDialog(QDialog):
         self.btn_mon_scan.clicked.connect(self._start_monitoring_scan)
         top_bar.addWidget(self.btn_mon_scan)
 
+        self.btn_mon_verify_eas = QPushButton("Verify EA Counts")
+        self.btn_mon_verify_eas.setObjectName("secondaryBtn")
+        self.btn_mon_verify_eas.setToolTip("Verify that EA counts match across Output GPKG, Final EARF, MIS EARF, and PCD EARF")
+        self.btn_mon_verify_eas.clicked.connect(self._start_monitoring_ea_verify)
+        top_bar.addWidget(self.btn_mon_verify_eas)
+
         self.btn_mon_stop = QPushButton("Stop")
         self.btn_mon_stop.setObjectName("stopBtn")
         self.btn_mon_stop.setToolTip("Stop active deliverable scan immediately")
@@ -9428,6 +9556,8 @@ class COProcessingDialog(QDialog):
         self.kpi_mon_mis_earf = self._create_kpi_card("MIS EARF Ready", "0", "#7c3aed")
         self.kpi_mon_pcd_earf = self._create_kpi_card("PCD EARF Ready", "0", "#d97706")
         self.kpi_mon_incomplete = self._create_kpi_card("Incomplete / Pending", "1,655", "#e11d48")
+        self.kpi_mon_ea_mismatch = self._create_kpi_card("EA Mismatches", "0", "#dc2626")
+        self.kpi_mon_ea_mismatch.setToolTip("Municipalities where EA counts differ across present deliverables")
 
         for k in (
             self.kpi_mon_total,
@@ -9438,6 +9568,7 @@ class COProcessingDialog(QDialog):
             self.kpi_mon_mis_earf,
             self.kpi_mon_pcd_earf,
             self.kpi_mon_incomplete,
+            self.kpi_mon_ea_mismatch,
         ):
             kpi_layout.addWidget(k)
 
@@ -9486,6 +9617,8 @@ class COProcessingDialog(QDialog):
             "Missing Final EARF",
             "Missing MIS EARF",
             "Missing PCD EARF",
+            "EA Count Match",
+            "EA Count Mismatch",
         ])
         self.cmb_mon_status.currentIndexChanged.connect(self._on_mon_filter_changed)
         filter_bar.addWidget(self.cmb_mon_status)
@@ -9536,6 +9669,11 @@ class COProcessingDialog(QDialog):
             "Final EARF",
             "MIS EARF",
             "PCD EARF",
+            "GPKG EAs",
+            "Final EAs",
+            "MIS EAs",
+            "PCD EAs",
+            "EA Parity",
             "Last Modified",
             "Subfolder Location",
         ]
@@ -9543,16 +9681,9 @@ class COProcessingDialog(QDialog):
         self.table_monitoring.setHorizontalHeaderLabels(headers)
         h = self.table_monitoring.horizontalHeader()
         h.setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        h.setSectionResizeMode(1, QHeaderView.Interactive)
-        h.setSectionResizeMode(2, QHeaderView.Interactive)
-        h.setSectionResizeMode(3, QHeaderView.Interactive)
-        h.setSectionResizeMode(4, QHeaderView.Interactive)
-        h.setSectionResizeMode(5, QHeaderView.Interactive)
-        h.setSectionResizeMode(6, QHeaderView.Interactive)
-        h.setSectionResizeMode(7, QHeaderView.Interactive)
-        h.setSectionResizeMode(8, QHeaderView.Interactive)
-        h.setSectionResizeMode(9, QHeaderView.Interactive)
-        h.setSectionResizeMode(10, QHeaderView.Stretch)
+        for col_i in range(1, 15):
+            h.setSectionResizeMode(col_i, QHeaderView.Interactive)
+        h.setSectionResizeMode(15, QHeaderView.Stretch)
         self.table_monitoring.setColumnWidth(1, 140)
         self.table_monitoring.setColumnWidth(2, 110)
         self.table_monitoring.setColumnWidth(3, 170)
@@ -9561,7 +9692,12 @@ class COProcessingDialog(QDialog):
         self.table_monitoring.setColumnWidth(6, 140)
         self.table_monitoring.setColumnWidth(7, 140)
         self.table_monitoring.setColumnWidth(8, 140)
-        self.table_monitoring.setColumnWidth(9, 125)
+        self.table_monitoring.setColumnWidth(9, 75)
+        self.table_monitoring.setColumnWidth(10, 75)
+        self.table_monitoring.setColumnWidth(11, 75)
+        self.table_monitoring.setColumnWidth(12, 75)
+        self.table_monitoring.setColumnWidth(13, 100)
+        self.table_monitoring.setColumnWidth(14, 125)
 
         layout.addWidget(self.table_monitoring, 1)
 
@@ -9833,14 +9969,63 @@ class COProcessingDialog(QDialog):
         self.monitoring_scan_worker.start()
 
     def _stop_monitoring_scan(self):
-        """Immediately stops the running deliverables monitoring scan."""
+        """Immediately stops the running deliverables monitoring scan or EA verification."""
         if hasattr(self, "monitoring_scan_worker") and self.monitoring_scan_worker and self.monitoring_scan_worker.isRunning():
             self.monitoring_scan_worker.cancel()
+        if hasattr(self, "monitoring_ea_worker") and self.monitoring_ea_worker and self.monitoring_ea_worker.isRunning():
+            self.monitoring_ea_worker.cancel()
         self._is_scanning_monitoring = False
         if hasattr(self, "btn_mon_stop"):
             self.btn_mon_stop.setEnabled(False)
         self.btn_mon_scan.setEnabled(True)
         self.btn_mon_scan.setText("Scan / Refresh")
+        if hasattr(self, "btn_mon_verify_eas"):
+            self.btn_mon_verify_eas.setEnabled(True)
+            self.btn_mon_verify_eas.setText("Verify EA Counts")
+
+    def _start_monitoring_ea_verify(self):
+        """Verifies EA counts across GPKG, Final EARF, MIS EARF, and PCD EARF in the background."""
+        target_records = self.mon_filtered_records if getattr(self, "mon_filtered_records", None) else getattr(self, "mon_records", [])
+        if not target_records:
+            QMessageBox.information(self, "No Records", "Please scan or load Dashboard records first.")
+            return
+        if hasattr(self, "monitoring_ea_worker") and self.monitoring_ea_worker and self.monitoring_ea_worker.isRunning():
+            return
+        self.btn_mon_verify_eas.setEnabled(False)
+        self.btn_mon_verify_eas.setText("Verifying...")
+        self.btn_mon_scan.setEnabled(False)
+        if hasattr(self, "btn_mon_stop"):
+            self.btn_mon_stop.setEnabled(True)
+
+        root_dir = self.txt_mon_root_dir.text().strip()
+        self.monitoring_ea_worker = MonitoringEaVerifyWorker(self.db, target_records, root_dir=root_dir)
+        self.monitoring_ea_worker.progress_signal.connect(
+            lambda pct, _msg: self.btn_mon_verify_eas.setText(f"Verifying {pct}%...")
+        )
+        self.monitoring_ea_worker.finished_signal.connect(self._on_monitoring_ea_finished)
+        self.monitoring_ea_worker.start()
+
+    def _on_monitoring_ea_finished(self, checked: int, mismatch_count: int, err_msg: str):
+        self.btn_mon_verify_eas.setEnabled(True)
+        self.btn_mon_verify_eas.setText("Verify EA Counts")
+        self.btn_mon_scan.setEnabled(True)
+        if hasattr(self, "btn_mon_stop"):
+            self.btn_mon_stop.setEnabled(False)
+
+        if err_msg == "Cancelled":
+            self._apply_monitoring_filters()
+            return
+        if err_msg:
+            QMessageBox.warning(self, "EA Verification Failed", f"Error verifying EA counts: {err_msg}")
+            return
+
+        self._apply_monitoring_filters()
+        QMessageBox.information(
+            self,
+            "EA Verification Complete",
+            f"Verified EA counts for {checked:,} City/Municipality record(s).\n\n"
+            f"Mismatches found: {mismatch_count:,}"
+        )
 
     def _on_monitoring_scan_progress(self, pct, msg):
         self.btn_mon_scan.setText(f"Scanning {pct}%...")
@@ -9909,6 +10094,10 @@ class COProcessingDialog(QDialog):
                     continue
                 elif status_filter == "Missing PCD EARF" and r.get("pcd_earf", {}).get("exists"):
                     continue
+                elif status_filter == "EA Count Match" and r.get("ea_parity") != "MATCH":
+                    continue
+                elif status_filter == "EA Count Mismatch" and r.get("ea_parity") != "MISMATCH":
+                    continue
 
             # Search query
             if search_query:
@@ -9952,6 +10141,13 @@ class COProcessingDialog(QDialog):
         # Incomplete / Pending
         incomp = FIXED_TOTAL_CITIES_MUN - comp if (not self.mon_records or tot >= len(self.mon_records)) else (tot - comp)
         self.kpi_mon_incomplete.val_label.setText(f"{incomp:,}")
+
+        ea_mismatches = sum(1 for r in records if r.get("ea_parity") == "MISMATCH")
+        if hasattr(self, "kpi_mon_ea_mismatch"):
+            self.kpi_mon_ea_mismatch.val_label.setText(f"{ea_mismatches:,}")
+            self.kpi_mon_ea_mismatch.val_label.setStyleSheet(
+                "color: #dc2626; font-weight: bold;" if ea_mismatches > 0 else "color: #16a34a; font-weight: bold;"
+            )
 
         is_filtered = bool(self.mon_records and tot < len(self.mon_records))
         if is_filtered:
@@ -10104,16 +10300,51 @@ class COProcessingDialog(QDialog):
                 pcd_item.setToolTip(f"Expected: {r.get('pppmm')}_earf2026_PCD.xlsx")
             self.table_monitoring.setItem(row_idx, 8, pcd_item)
 
-            # Col 9: Last Modified
+            # Cols 9-12: EA Counts (GPKG, Final EARF, MIS EARF, PCD EARF)
+            ea_vals = []
+            for c_offset, k_name in enumerate(("gpkg", "final_earf", "mis_earf", "pcd_earf"), start=9):
+                d_obj = r.get(k_name, {})
+                ea_c = d_obj.get("ea_count", -1)
+                ea_txt = f"{int(ea_c):,}" if (d_obj.get("exists") and ea_c is not None and int(ea_c) >= 0) else "-"
+                ea_vals.append((k_name, ea_txt))
+                ea_item = SmartTableWidgetItem(ea_txt)
+                ea_item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                self.table_monitoring.setItem(row_idx, c_offset, ea_item)
+
+            # Col 13: EA Parity Badge
+            parity = r.get("ea_parity") or "UNCHECKED"
+            parity_item = SmartTableWidgetItem(parity)
+            parity_item.setTextAlignment(Qt.AlignCenter)
+            parity_font = QFont()
+            parity_font.setBold(True)
+            parity_item.setFont(parity_font)
+            if parity == "MATCH":
+                parity_item.setForeground(QColor("#15803d"))
+                parity_item.setBackground(QColor("#dcfce7"))
+            elif parity == "MISMATCH":
+                parity_item.setForeground(QColor("#b91c1c"))
+                parity_item.setBackground(QColor("#fee2e2"))
+            elif parity == "PARTIAL":
+                parity_item.setForeground(QColor("#b45309"))
+                parity_item.setBackground(QColor("#fef3c7"))
+            else:
+                parity_item.setForeground(QColor("#64748b"))
+                parity_item.setBackground(QColor("#f1f5f9"))
+            parity_item.setToolTip(
+                f"GPKG: {ea_vals[0][1]} | Final EARF: {ea_vals[1][1]} | MIS EARF: {ea_vals[2][1]} | PCD EARF: {ea_vals[3][1]}"
+            )
+            self.table_monitoring.setItem(row_idx, 13, parity_item)
+
+            # Col 14: Last Modified
             mod_str = str(r.get("last_modified_str") or r.get("last_modified") or "-")
             mod_item = SmartTableWidgetItem(mod_str)
             mod_item.setTextAlignment(Qt.AlignCenter)
-            self.table_monitoring.setItem(row_idx, 9, mod_item)
+            self.table_monitoring.setItem(row_idx, 14, mod_item)
 
-            # Col 10: Subfolder Location
+            # Col 15: Subfolder Location
             loc_item = SmartTableWidgetItem(r.get("folder_path", "") or "-")
             loc_item.setToolTip(r.get("folder_path", ""))
-            self.table_monitoring.setItem(row_idx, 10, loc_item)
+            self.table_monitoring.setItem(row_idx, 15, loc_item)
 
         self.table_monitoring.setSortingEnabled(True)
 

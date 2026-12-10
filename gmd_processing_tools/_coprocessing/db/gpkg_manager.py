@@ -632,6 +632,7 @@ def export_matched_records_to_gpkg(
     if geometry_sources:
         seen_src_keys: Set[str] = set()
         num_loaded_sources = 0
+        crs_locked = False
         for s_idx, src in enumerate(geometry_sources):
             if progress_callback:
                 progress_callback(int((s_idx / max(len(geometry_sources), 1)) * 30), "Reading input geometry sources...")
@@ -639,6 +640,15 @@ def export_matched_records_to_gpkg(
             src_layers: List[QgsVectorLayer] = []
             if isinstance(src, QgsVectorLayer):
                 if src.isValid() and src.geometryType() == QgsWkbTypes.PolygonGeometry:
+                    if target_pppmm and target_source_files:
+                        src_path_low = os.path.basename(src.source().split("|")[0]).lower()
+                        lyr_name_low = src.name().lower()
+                        if (
+                            src_path_low not in target_source_files
+                            and target_pppmm not in src_path_low
+                            and target_pppmm not in lyr_name_low
+                        ):
+                            continue
                     s_key = f"lyr:{src.id()}"
                     if s_key not in seen_src_keys:
                         seen_src_keys.add(s_key)
@@ -677,9 +687,11 @@ def export_matched_records_to_gpkg(
                             if lyr.isValid() and lyr.geometryType() == QgsWkbTypes.PolygonGeometry:
                                 src_layers.append(lyr)
 
-            # Preserve input layer CRS so polygon coordinates are not altered by reprojection
-            if src_layers and src_layers[0].crs().isValid():
+            # Lock target_crs once from the first valid input layer so all subsequent layers
+            # with a different CRS are consistently reprojected to the same CRS.
+            if not crs_locked and src_layers and src_layers[0].crs().isValid():
                 target_crs = src_layers[0].crs()
+                crs_locked = True
 
             for lyr in src_layers:
                 num_loaded_sources += 1
@@ -714,6 +726,11 @@ def export_matched_records_to_gpkg(
                             if val is not None and str(val).strip().lower() not in ("null", "nan", ""):
                                 m_uuid = str(val).strip()
                                 break
+
+                    if target_pppmm and (not gc or len(gc) < 5):
+                        lyr_src_low = os.path.basename(lyr.source().split("|")[0]).lower()
+                        if m_uuid not in gpkg_meta_by_uuid and target_pppmm not in lyr_src_low and lyr_src_low not in target_source_files:
+                            continue
 
                     ean = ""
                     for e_k in ("new_ean", "ean", "ea", "code"):
