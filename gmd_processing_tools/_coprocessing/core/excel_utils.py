@@ -6,10 +6,9 @@ openpyxl delegating to lxml's C libxml2 (which clashes with the libxml2 QGIS/GDA
 load) inside QGIS.
 
 If openpyxl was imported *before* this module (by another plugin or earlier code),
-it has already bound lxml's Element/SubElement/... into many of its submodules via
-``from openpyxl.xml.functions import Element``. Reloading one module is not enough,
-so we rebind those names in every loaded ``openpyxl.*`` module to the pure-Python
-xml.etree equivalents.
+it has already chosen lxml in many of its submodules (Element, xmlfile, write_cell...).
+Rebinding names misses some, so every loaded ``openpyxl.*`` module is dropped and the
+next import rebuilds them on the pure-Python xml.etree.
 """
 
 import os
@@ -25,8 +24,6 @@ if "lxml" not in sys.modules:
 if "lxml.etree" not in sys.modules:
     sys.modules["lxml.etree"] = None
 
-_XML_NAMES = ("Element", "SubElement", "fromstring", "tostring", "iterparse",
-              "xmlfile", "QName", "ElementTree", "register_namespace", "LXML")
 
 _lock = threading.Lock()
 _patched = False
@@ -60,30 +57,11 @@ def patch_openpyxl():
                 _patched = True
                 return
 
-            import importlib
-            import openpyxl.xml as oxml
-            import openpyxl.xml.functions as funcs
-
-            import openpyxl
-
-            old = {n: getattr(funcs, n) for n in _XML_NAMES if hasattr(funcs, n)}
-            # functions.py reads ``from openpyxl import LXML`` -> flip it BEFORE reload
-            oxml.LXML = False
-            openpyxl.LXML = False
-            funcs = importlib.reload(funcs)
-            new = {n: getattr(funcs, n) for n in _XML_NAMES if hasattr(funcs, n)}
-            new["LXML"] = False
-
-            # Rebind every stale lxml reference held by other openpyxl modules
-            for name, mod in list(sys.modules.items()):
-                if mod is None or not (name == "openpyxl" or name.startswith("openpyxl.")):
-                    continue
-                d = getattr(mod, "__dict__", None)
-                if not d:
-                    continue
-                for attr, old_obj in old.items():
-                    if attr in d and attr in new and (d[attr] is old_obj or attr == "LXML"):
-                        d[attr] = new[attr]
+            # openpyxl picks lxml-or-not at import in many modules (e.g. cell/_writer's
+            # write_cell), so rebinding names misses some: drop every openpyxl module and
+            # let the next import rebuild them on xml.etree (OPENPYXL_LXML is False now).
+            for name in [n for n in sys.modules if n == "openpyxl" or n.startswith("openpyxl.")]:
+                del sys.modules[name]
             _patched = True
         except Exception:
             pass
