@@ -7923,7 +7923,7 @@ class POPCENDatabase:
         Counts 2026 EA rows in a deliverable Excel file:
           - final_earf: rows >= 6 where Col K (idx 10, Final Enumeration Area Code) is non-empty
           - pcd_earf:   rows >= 6 where Col I (idx 8, Final Enumeration Area Code) is non-empty
-          - mis_earf:   rows >= 2 where geographic_level (idx 10) == '5' or EA code (idx 5) != '000000'
+          - mis_earf:   highest numeric value in Col G (col 7) from rows >= 2
         Returns -1 if file does not exist or cannot be read.
         """
         if not xlsx_path or not os.path.exists(xlsx_path):
@@ -7945,11 +7945,18 @@ class POPCENDatabase:
                     if v is not None and str(v).strip().lower() not in ("", "nan", "none", "null"):
                         count += 1
             elif kind == "mis_earf":
-                for row in ws.iter_rows(min_row=2, min_col=6, max_col=11, values_only=True):
-                    ean_v = str(row[0] or "").strip() if len(row) > 0 else ""
-                    lvl_v = str(row[5] or "").strip() if len(row) > 5 else ""
-                    if lvl_v == "5" or (ean_v and ean_v != "000000" and ean_v.lower() not in ("ean", "nan", "none", "null")):
-                        count += 1
+                max_g = 0
+                for row in ws.iter_rows(min_row=2, min_col=7, max_col=7, values_only=True):
+                    v = row[0]
+                    if v is None:
+                        continue
+                    try:
+                        num = int(round(float(str(v).replace(",", "").strip())))
+                        if num > max_g:
+                            max_g = num
+                    except Exception:
+                        continue
+                count = max_g
             return count
         except Exception:
             return -1

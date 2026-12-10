@@ -1790,6 +1790,8 @@ class DeliverablesExportWorker(QThread):
         self._is_cancelled = True
 
     def run(self):
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
         total_tasks = len(self.tasks)
         if total_tasks == 0:
             self.finished_signal.emit({"total_exported": 0, "total_features": 0, "results": []}, "")
@@ -1798,179 +1800,243 @@ class DeliverablesExportWorker(QThread):
         results = []
         total_exported = 0
         total_features = 0
+        use_parallel_excel = total_tasks > 1
+        max_workers = min(max(2, (os.cpu_count() or 4) // 2), 8)
+        excel_pool = ThreadPoolExecutor(max_workers=max_workers) if use_parallel_excel else None
+        pending_excel_futures = {}  # future -> (task_res, cnt)
 
-        for t_idx, task in enumerate(self.tasks):
-            if self._is_cancelled:
-                break
-
-            c_code = task.get("city_mun", "")
-            m_name = task.get("mun_name", c_code)
-            if not is_valid_mun_name(m_name):
-                h = self.db.get_citymun_hierarchy(c_code)
-                m_name = h.get("city_mun") or f"City/Mun {c_code}"
-            out_gpkg = task.get("out_gpkg_path", "")
-            out_excel = task.get("out_excel_path", "")
-            out_mis = task.get("out_mis_path", "")
-            out_pcd = task.get("out_pcd_path", "")
-            search = task.get("search", "")
-            status = task.get("status", "All")
-            ea_lifecycle = task.get("ea_lifecycle", "All")
-            geometry_sources = task.get("geometry_sources", [])
-            layer_name = task.get("layer_name", "")
-
-            base_pct = int((t_idx / total_tasks) * 100)
-            task_slice = 100.0 / total_tasks
-
-            def _gpkg_cb(sub_pct, msg):
-                if self._is_cancelled:
-                    return False
-                overall = int(base_pct + (sub_pct / 100.0) * (task_slice * 0.40))
-                self.progress_signal.emit(
-                    min(overall, 99),
-                    f"[{t_idx+1}/{total_tasks}] Exporting {m_name} ({c_code}): {msg}"
+        def _run_excel_exports(c_code, search, status, ea_lifecycle, out_gpkg, out_excel, out_mis, out_pcd, exp_gpkg, do_earf, do_mis, do_pcd):
+            gpkg_ref = out_gpkg if (exp_gpkg and os.path.exists(out_gpkg)) else None
+            if do_earf:
+                self.db.export_filtered_matched_to_csv(
+                    out_csv=out_excel,
+                    search=search,
+                    status=status,
+                    ea_lifecycle=ea_lifecycle,
+                    city_mun=c_code,
+                    out_gpkg_path=gpkg_ref,
                 )
-                return True
+            if do_mis:
+                self.db.export_filtered_matched_to_mis_excel(
+                    out_excel=out_mis,
+                    search=search,
+                    status=status,
+                    ea_lifecycle=ea_lifecycle,
+                    city_mun=c_code,
+                    out_gpkg_path=gpkg_ref,
+                )
+            if do_pcd:
+                self.db.export_filtered_matched_to_pcd_excel(
+                    out_excel=out_pcd,
+                    search=search,
+                    status=status,
+                    ea_lifecycle=ea_lifecycle,
+                    city_mun=c_code,
+                    out_gpkg_path=gpkg_ref,
+                )
+            return True
 
-            exp_gpkg = task.get("export_gpkg", True)
-            exp_earf = task.get("export_earf", True)
-            exp_mis = task.get("export_mis", True)
-            exp_pcd = task.get("export_pcd", True)
-            overwrite = task.get("overwrite_existing", True)
-
-            do_gpkg = exp_gpkg and (overwrite or not os.path.exists(out_gpkg))
-            do_earf = exp_earf and (overwrite or not os.path.exists(out_excel))
-            do_mis = exp_mis and (overwrite or not os.path.exists(out_mis))
-            do_pcd = exp_pcd and bool(out_pcd) and (overwrite or not os.path.exists(out_pcd))
-
-            task_res = {
-                "city_mun": c_code,
-                "mun_name": m_name,
-                "clean_cm": layer_name,
-                "count": 0,
-                "geom_count": 0,
-                "gpkg_path": out_gpkg if exp_gpkg else None,
-                "excel_path": out_excel if exp_earf else None,
-                "mis_path": out_mis if exp_mis else None,
-                "pcd_path": out_pcd if exp_pcd else None,
-                "success": False,
-                "skipped": False,
-                "error": None
-            }
-
-            try:
-                if not (do_gpkg or do_earf or do_mis or do_pcd):
-                    task_res["success"] = True
-                    task_res["skipped"] = True
-                    results.append(task_res)
-                    if t_idx % 20 == 0 or t_idx == total_tasks - 1:
-                        self.progress_signal.emit(
-                            max(base_pct, 1),
-                            f"[{t_idx+1}/{total_tasks}] Exporting {m_name} ({c_code}): Skipped (already exists)"
-                        )
-                    continue
-
-                cnt = 0
-                geom_cnt = 0
-
-                # 1. GeoPackage Export (40% of slice if enabled)
-                if do_gpkg:
-                    self.progress_signal.emit(
-                        max(base_pct, 1),
-                        f"[{t_idx+1}/{total_tasks}] Exporting {m_name} ({c_code}): Generating GeoPackage..."
-                    )
-                    cnt, geom_cnt = self.db.export_matched_to_gpkg(
-                        out_gpkg_path=out_gpkg,
-                        search=search,
-                        status=status,
-                        ea_lifecycle=ea_lifecycle,
-                        city_mun=c_code,
-                        geometry_sources=geometry_sources,
-                        layer_name=layer_name,
-                        progress_callback=_gpkg_cb,
-                    )
-                else:
-                    _, cnt = self.db.query_matched_records(
-                        search=search,
-                        status=status,
-                        ea_lifecycle=ea_lifecycle,
-                        city_mun=c_code,
-                        limit=1,
-                        offset=0,
-                    )
-                    geom_cnt = 0
-
+        try:
+            for t_idx, task in enumerate(self.tasks):
                 if self._is_cancelled:
                     break
 
-                task_res["count"] = cnt
-                task_res["geom_count"] = geom_cnt
+                # Drain already-finished Excel futures so results & counts stay current
+                for done_fut in [f for f in pending_excel_futures if f.done()]:
+                    t_res, f_cnt = pending_excel_futures.pop(done_fut)
+                    try:
+                        done_fut.result()
+                        t_res["success"] = True
+                        total_exported += 1
+                        total_features += f_cnt
+                    except Exception as e_fut:
+                        t_res["error"] = str(e_fut)
+                    results.append(t_res)
 
-                if cnt > 0:
-                    # 2. Final EARF Excel Export (25% of slice)
-                    if do_earf:
-                        earf_pct = int(base_pct + task_slice * 0.40)
+                c_code = task.get("city_mun", "")
+                m_name = task.get("mun_name", c_code)
+                if not is_valid_mun_name(m_name):
+                    h = self.db.get_citymun_hierarchy(c_code)
+                    m_name = h.get("city_mun") or f"City/Mun {c_code}"
+                out_gpkg = task.get("out_gpkg_path", "")
+                out_excel = task.get("out_excel_path", "")
+                out_mis = task.get("out_mis_path", "")
+                out_pcd = task.get("out_pcd_path", "")
+                search = task.get("search", "")
+                status = task.get("status", "All")
+                ea_lifecycle = task.get("ea_lifecycle", "All")
+                geometry_sources = task.get("geometry_sources", [])
+                layer_name = task.get("layer_name", "")
+
+                # Reserve 0-75% for GPKG/dispatch and 75-100% for finishing parallel Excel queue
+                stage1_span = 75.0 if use_parallel_excel else 100.0
+                base_pct = int((t_idx / total_tasks) * stage1_span)
+                task_slice = stage1_span / total_tasks
+
+                def _gpkg_cb(sub_pct, msg):
+                    if self._is_cancelled:
+                        return False
+                    overall = int(base_pct + (sub_pct / 100.0) * (task_slice * (1.0 if use_parallel_excel else 0.40)))
+                    self.progress_signal.emit(
+                        min(overall, 99),
+                        f"[{t_idx+1}/{total_tasks}] Exporting {m_name} ({c_code}): {msg}"
+                    )
+                    return True
+
+                exp_gpkg = task.get("export_gpkg", True)
+                exp_earf = task.get("export_earf", True)
+                exp_mis = task.get("export_mis", True)
+                exp_pcd = task.get("export_pcd", True)
+                overwrite = task.get("overwrite_existing", True)
+
+                do_gpkg = exp_gpkg and (overwrite or not os.path.exists(out_gpkg))
+                do_earf = exp_earf and (overwrite or not os.path.exists(out_excel))
+                do_mis = exp_mis and (overwrite or not os.path.exists(out_mis))
+                do_pcd = exp_pcd and bool(out_pcd) and (overwrite or not os.path.exists(out_pcd))
+
+                task_res = {
+                    "city_mun": c_code,
+                    "mun_name": m_name,
+                    "clean_cm": layer_name,
+                    "count": 0,
+                    "geom_count": 0,
+                    "gpkg_path": out_gpkg if exp_gpkg else None,
+                    "excel_path": out_excel if exp_earf else None,
+                    "mis_path": out_mis if exp_mis else None,
+                    "pcd_path": out_pcd if exp_pcd else None,
+                    "success": False,
+                    "skipped": False,
+                    "error": None
+                }
+
+                try:
+                    if not (do_gpkg or do_earf or do_mis or do_pcd):
+                        task_res["success"] = True
+                        task_res["skipped"] = True
+                        results.append(task_res)
+                        if t_idx % 20 == 0 or t_idx == total_tasks - 1:
+                            self.progress_signal.emit(
+                                max(base_pct, 1),
+                                f"[{t_idx+1}/{total_tasks}] Exporting {m_name} ({c_code}): Skipped (already exists)"
+                            )
+                        continue
+
+                    cnt = 0
+                    geom_cnt = 0
+
+                    # 1. GeoPackage Export (sequential for PyQGIS/GDAL safety)
+                    if do_gpkg:
                         self.progress_signal.emit(
-                            min(earf_pct, 99),
-                            f"[{t_idx+1}/{total_tasks}] Exporting {m_name} ({c_code}): Writing Final EARF Excel..."
+                            max(base_pct, 1),
+                            f"[{t_idx+1}/{total_tasks}] Exporting {m_name} ({c_code}): Generating GeoPackage..."
                         )
-                        self.db.export_filtered_matched_to_csv(
-                            out_csv=out_excel,
+                        cnt, geom_cnt = self.db.export_matched_to_gpkg(
+                            out_gpkg_path=out_gpkg,
                             search=search,
                             status=status,
                             ea_lifecycle=ea_lifecycle,
                             city_mun=c_code,
-                            out_gpkg_path=out_gpkg if (exp_gpkg and os.path.exists(out_gpkg)) else None,
+                            geometry_sources=geometry_sources,
+                            layer_name=layer_name,
+                            progress_callback=_gpkg_cb,
                         )
+                    else:
+                        _, cnt = self.db.query_matched_records(
+                            search=search,
+                            status=status,
+                            ea_lifecycle=ea_lifecycle,
+                            city_mun=c_code,
+                            limit=1,
+                            offset=0,
+                        )
+                        geom_cnt = 0
 
                     if self._is_cancelled:
                         break
 
-                    # 3. Final MIS Excel Export (20% of slice)
-                    if do_mis:
-                        mis_pct = int(base_pct + task_slice * 0.65)
-                        self.progress_signal.emit(
-                            min(mis_pct, 99),
-                            f"[{t_idx+1}/{total_tasks}] Exporting {m_name} ({c_code}): Writing Final MIS Excel..."
-                        )
-                        self.db.export_filtered_matched_to_mis_excel(
-                            out_excel=out_mis,
-                            search=search,
-                            status=status,
-                            ea_lifecycle=ea_lifecycle,
-                            city_mun=c_code,
-                            out_gpkg_path=out_gpkg if (exp_gpkg and os.path.exists(out_gpkg)) else None,
-                        )
+                    task_res["count"] = cnt
+                    task_res["geom_count"] = geom_cnt
 
+                    if cnt > 0:
+                        if do_earf or do_mis or do_pcd:
+                            if excel_pool is not None:
+                                if not do_gpkg and (t_idx % 5 == 0 or t_idx == total_tasks - 1):
+                                    self.progress_signal.emit(
+                                        max(base_pct, 1),
+                                        f"[{t_idx+1}/{total_tasks}] Queuing Excel exports ({len(pending_excel_futures)} active across {max_workers} workers)..."
+                                    )
+                                fut = excel_pool.submit(
+                                    _run_excel_exports,
+                                    c_code, search, status, ea_lifecycle,
+                                    out_gpkg, out_excel, out_mis, out_pcd,
+                                    exp_gpkg, do_earf, do_mis, do_pcd,
+                                )
+                                pending_excel_futures[fut] = (task_res, cnt)
+                                continue
+                            else:
+                                if do_earf:
+                                    earf_pct = int(base_pct + task_slice * 0.40)
+                                    self.progress_signal.emit(
+                                        min(earf_pct, 99),
+                                        f"[{t_idx+1}/{total_tasks}] Exporting {m_name} ({c_code}): Writing Final EARF Excel..."
+                                    )
+                                if do_mis:
+                                    mis_pct = int(base_pct + task_slice * 0.65)
+                                    self.progress_signal.emit(
+                                        min(mis_pct, 99),
+                                        f"[{t_idx+1}/{total_tasks}] Exporting {m_name} ({c_code}): Writing Final MIS Excel..."
+                                    )
+                                if do_pcd:
+                                    pcd_pct = int(base_pct + task_slice * 0.85)
+                                    self.progress_signal.emit(
+                                        min(pcd_pct, 99),
+                                        f"[{t_idx+1}/{total_tasks}] Exporting {m_name} ({c_code}): Writing PCD EARF Excel..."
+                                    )
+                                _run_excel_exports(
+                                    c_code, search, status, ea_lifecycle,
+                                    out_gpkg, out_excel, out_mis, out_pcd,
+                                    exp_gpkg, do_earf, do_mis, do_pcd,
+                                )
+
+                        task_res["success"] = True
+                        total_exported += 1
+                        total_features += cnt
+                    else:
+                        task_res["error"] = "No matched records found"
+
+                except Exception as e:
+                    task_res["error"] = str(e)
+
+                results.append(task_res)
+                self.task_completed_signal.emit(c_code, task_res)
+
+            # Wait for any remaining parallel Excel jobs to finish
+            if pending_excel_futures:
+                rem_total = len(pending_excel_futures)
+                rem_done = 0
+                for done_fut in as_completed(list(pending_excel_futures.keys())):
+                    t_res, f_cnt = pending_excel_futures.pop(done_fut)
                     if self._is_cancelled:
+                        for f_cancel in pending_excel_futures:
+                            f_cancel.cancel()
                         break
-
-                    # 4. PCD EARF Excel Export (15% of slice)
-                    if do_pcd:
-                        pcd_pct = int(base_pct + task_slice * 0.85)
-                        self.progress_signal.emit(
-                            min(pcd_pct, 99),
-                            f"[{t_idx+1}/{total_tasks}] Exporting {m_name} ({c_code}): Writing PCD EARF Excel..."
-                        )
-                        self.db.export_filtered_matched_to_pcd_excel(
-                            out_excel=out_pcd,
-                            search=search,
-                            status=status,
-                            ea_lifecycle=ea_lifecycle,
-                            city_mun=c_code,
-                            out_gpkg_path=out_gpkg if (exp_gpkg and os.path.exists(out_gpkg)) else None,
-                        )
-
-                    task_res["success"] = True
-                    total_exported += 1
-                    total_features += cnt
-                else:
-                    task_res["error"] = "No matched records found"
-
-            except Exception as e:
-                task_res["error"] = str(e)
-
-            results.append(task_res)
-            self.task_completed_signal.emit(c_code, task_res)
+                    try:
+                        done_fut.result()
+                        t_res["success"] = True
+                        total_exported += 1
+                        total_features += f_cnt
+                    except Exception as e_fut:
+                        t_res["error"] = str(e_fut)
+                    results.append(t_res)
+                    rem_done += 1
+                    pct_rem = 75 + int((rem_done / max(rem_total, 1)) * 25)
+                    self.progress_signal.emit(
+                        min(pct_rem, 99),
+                        f"Finalizing Excel deliverables ({rem_done:,}/{rem_total:,}) across {max_workers} workers..."
+                    )
+        finally:
+            if excel_pool is not None:
+                excel_pool.shutdown(wait=False, cancel_futures=self._is_cancelled)
 
         summary = {
             "total_exported": total_exported,
@@ -4060,6 +4126,29 @@ class COProcessingDialog(QDialog):
         except Exception:
             pass
 
+        if exp_gpkg and not geom_sources:
+            cur_gpkg_dir = self.txt_gpkg_folder.text().strip() if hasattr(self, "txt_gpkg_folder") else ""
+            reply_src = QMessageBox.warning(
+                self,
+                "No GeoPackage Geometry Sources Found",
+                f"No input .gpkg files were found in the Subtab 3 GeoPackage folder:\n{cur_gpkg_dir or '(empty)'}\n\n"
+                "Exporting without input GeoPackages will produce empty (0-feature) .gpkg files.\n\n"
+                "Would you like to select the Subtab 3 GeoPackage source folder now?",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.Yes,
+            )
+            if reply_src == QMessageBox.Yes:
+                chosen_gpkg_dir = QFileDialog.getExistingDirectory(
+                    self, "Select Subtab 3 GeoPackage Source Folder", cur_gpkg_dir or DEFAULT_GPKG_ROOT
+                )
+                if chosen_gpkg_dir and os.path.exists(chosen_gpkg_dir):
+                    if hasattr(self, "txt_gpkg_folder"):
+                        self.txt_gpkg_folder.setText(chosen_gpkg_dir)
+                    self._save_gpkg_source_dir(chosen_gpkg_dir)
+                    geom_sources.extend(find_gpkg_files_in_folder(chosen_gpkg_dir, recursive=True))
+            if not geom_sources:
+                return
+
         cm = getattr(self, "cmb_match_citymun_filter", None)
         selected_cm = cm.currentData() if cm else None
 
@@ -5021,7 +5110,7 @@ class COProcessingDialog(QDialog):
 
         self.txt_gpkg_folder = QLineEdit()
         self.txt_gpkg_folder.setPlaceholderText("Select directory containing GeoPackage (.gpkg) files...")
-        self.txt_gpkg_folder.setText(DEFAULT_GPKG_ROOT)
+        self.txt_gpkg_folder.setText(self._load_gpkg_source_dir() or DEFAULT_GPKG_ROOT)
         folder_layout.addWidget(self.txt_gpkg_folder, 1)
 
         btn_browse_folder = QPushButton("Browse Folder...")
@@ -7907,6 +7996,31 @@ class COProcessingDialog(QDialog):
         else:
             self._load_gpkg_preview()
 
+    def _save_gpkg_source_dir(self, folder: str):
+        if not folder:
+            return
+        try:
+            with self.db._get_connection() as conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO dashboard_settings (key, value) VALUES ('gpkg_source_dir', ?)",
+                    (folder,),
+                )
+                conn.commit()
+        except Exception:
+            pass
+
+    def _load_gpkg_source_dir(self) -> str:
+        try:
+            with self.db._get_connection() as conn:
+                row = conn.execute(
+                    "SELECT value FROM dashboard_settings WHERE key = 'gpkg_source_dir'"
+                ).fetchone()
+                if row and row[0] and os.path.exists(str(row[0])):
+                    return str(row[0])
+        except Exception:
+            pass
+        return ""
+
     def _browse_gpkg_folder(self):
         start_dir = self.txt_gpkg_folder.text().strip() or self._get_initial_gpkg_dir() or DEFAULT_GPKG_ROOT
         folder = QFileDialog.getExistingDirectory(self, "Select Folder Containing GeoPackage Files (.gpkg)", start_dir)
@@ -7914,6 +8028,7 @@ class COProcessingDialog(QDialog):
             return
 
         self.txt_gpkg_folder.setText(folder)
+        self._save_gpkg_source_dir(folder)
         recursive = self.chk_gpkg_recursive.isChecked()
         gpkg_files = find_gpkg_files_in_folder(folder, recursive=recursive, pattern="")
 
@@ -7936,6 +8051,7 @@ class COProcessingDialog(QDialog):
         if not folder or not os.path.exists(folder):
             QMessageBox.warning(self, "Select Folder", "Please select a valid folder containing GeoPackage (.gpkg) files first.")
             return
+        self._save_gpkg_source_dir(folder)
 
         recursive = self.chk_gpkg_recursive.isChecked()
         gpkg_files = find_gpkg_files_in_folder(folder, recursive=recursive, pattern="")
