@@ -3,7 +3,7 @@
 
 import collections
 
-from .core.algorithm import to_whole_number_str
+from .core.algorithm import ea_code_of, to_whole_number_str
 from .db.database import (
     audit_matched_flags,
     compute_recoded_enumeration_areas,
@@ -65,9 +65,7 @@ def _gpkg_geocode(r):
 
 
 def _entry_code(entry):
-    code = str(entry.get("code") or "").strip().replace(".0", "")
-    code = code if len(code) == 6 and code.isdigit() else ""  # else a feature-class code such as 1004
-    c = str(entry.get("new_enumeration_area_code") or entry.get("new_ean") or code
+    c = str(entry.get("new_enumeration_area_code") or entry.get("new_ean") or ea_code_of(entry.get("code"))
             or entry.get("ean") or "").strip().replace(".0", "")
     return c.zfill(6) if c.isdigit() and len(c) < 6 else c
 
@@ -149,7 +147,8 @@ def match_sources(db, step=print, progress=None, cancelled=lambda: False):
                     aligned.append(g_rows[hit])
                     used.add(hit)
             aligned += [g for j, g in enumerate(g_rows) if j not in used]
-            g_rows = aligned
+            if used:  # no piece pairs by code (no new EA code in the layer): keep the order, don't split them apart
+                g_rows = aligned
 
         n = max(len(p_rows), len(e_rows), len(g_rows), 1)
         for k in range(n):
@@ -242,7 +241,9 @@ def match_sources(db, step=print, progress=None, cancelled=lambda: False):
             g_bl = _clean_count(g.get("bldg_count") or g.get("bldgcount"))
             hh_cnt = g_hh or e_hh or ehh
             bl_cnt = _clean_count(g_bl or e_bl or e.get("building_count"))
-            raw_type = str(g.get("ea_type") or g.get("type") or g.get("code") or e.get("ea_type")
+            g_code = str(g.get("code") or "").strip()
+            g_code = "" if g_code.replace(".", "").isdigit() else g_code  # 1004 is a feature class, not a type
+            raw_type = str(g.get("ea_type") or g.get("type") or g_code or e.get("ea_type")
                            or ea_t or lifecycle or "").strip().upper()
             if "DELIN" in raw_type or "SPLIT" in raw_type:
                 ea_type, year = "DELINEATED", "2026"
@@ -250,7 +251,11 @@ def match_sources(db, step=print, progress=None, cancelled=lambda: False):
                 ea_type, year = "MERGED", "2026"
             else:
                 ea_type, year = "RETAINED", "2024"
-            e_rem = str(e.get("remarks") or g.get("remarks") or "").strip()
+            # the PSO's own Source Year (EARF, else GeoPackage); the type rule above only when it is blank
+            sy_in = to_whole_number_str(str(e.get("source_year") or g.get("sy") or "")).replace(".0", "").strip()
+            sy_in = sy_in if len(sy_in) == 4 and sy_in.isdigit() else ""
+            year = sy_in or year
+            e_rem =str(e.get("remarks") or g.get("remarks") or "").strip()
 
             rec = {
                 "geocode": gc, "geographic_name": geo_name, "geographic_level": geo_level,
@@ -267,7 +272,10 @@ def match_sources(db, step=print, progress=None, cancelled=lambda: False):
                 "gpkg_layers": str(g.get("layer_source") or g.get("source_file") or ""),
                 "has_geometry": has_geom,
                 "geom_type": str(g.get("geom_status") or ("Polygon" if has_geom else "No Geometry")),
-                "gpkg_hh_count": g_hh, "gpkg_bldg_count": g_bl,
+                "gpkg_hh_count": g_hh, "gpkg_bldg_count": g_bl, "input_source_year": sy_in,
+                # the EARF's 2024 estimate; blank for a split piece, where the PSO leaves it blank
+                "number_of_households": str(e.get("number_of_households") or "").strip(),
+                "number_of_buildings": str(e.get("number_of_buildings") or "").strip(),
             }
             if not is_summary_header_record(rec):
                 records.append(rec)

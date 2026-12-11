@@ -72,6 +72,35 @@ class MatchSources(unittest.TestCase):
         self.assertEqual(self.db.gpkg[0]["new_ean"], "")
         self.assertEqual(self.rows()["08603001002000"]["new_enumeration_area_code"], "002000")
 
+    def test_pso_source_year_and_2024_estimate(self):
+        self.db.earf[0].update({"source_year": "2026", "number_of_households": "120", "number_of_buildings": "230"})
+        rows = self.rows()
+        r = rows["08603001001000"]
+        self.assertEqual((r["ea_type"], r["source_year"]), ("RETAINED", "2026"))  # the PSO's year, not the rule
+        self.assertEqual((r["number_of_households"], r["number_of_buildings"]), ("120", "230"))
+        self.assertEqual(rows["08603001002000"]["source_year"], "2024")  # no PSO year: the type rule
+        self.assertEqual(rows["08603001002000"]["number_of_buildings"], "")  # no EARF row: no 2024 estimate
+
+    def test_feature_class_code_hides_nothing(self):
+        from _earf_v2.core.algorithm import ea_code_of
+        from _earf_v2.core.gpkg_validator import run_gpkg_validations
+        self.assertEqual([ea_code_of(v) for v in ("1004", 1004.0, "005001", None)], ["", "", "005001", ""])
+        self.db.earf[0]["ea_type"] = "MERGED"
+        self.db.gpkg[0]["code"] = "1004"
+        self.assertEqual(self.rows()["08603001001000"]["ea_type"], "MERGED")  # the EARF type, not hidden by 1004
+        pso = [{"geocode": f"08603001{e}", "ean": e, "code": "1004", "map_uuid": e} for e in ("001000", "002000")]
+        issues = run_gpkg_validations(pso)["issues_by_rule"]
+        self.assertEqual((issues.get("inv_new_ean"), issues.get("dup_new_ean")), ([], []))
+
+    def test_prelim_code_is_the_pso_new_code(self):
+        # Prelim EA Code = the PSO's new EA code: the EARF's first, else the GPKG's new_ean; never code 1004.
+        self.db.earf[0]["new_enumeration_area_code"] = "005001"
+        self.db.gpkg[0].update({"new_ean": "007001", "code": "1004"})
+        self.db.gpkg[1].update({"new_ean": "006001", "code": "1004"})
+        rows = self.rows()
+        self.assertEqual(rows["08603001001000"]["new_enumeration_area_code"], "005001")  # EARF wins
+        self.assertEqual(rows["08603001002000"]["new_enumeration_area_code"], "006001")  # GPKG only
+
 
 if __name__ == "__main__":
     unittest.main()

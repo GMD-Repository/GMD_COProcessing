@@ -75,9 +75,23 @@ EARF tools fail to import on QGIS 3.28 until 2026-12-10). Check with `ast.parse`
 - EAN normalisation `_ean6`: ≤3 digits → `NNN000`, 4–5 digits → zero-pad to 6.
 - Match status from presence in POPCEN/EARF/GPKG: `MATCHED_ALL`, `UNMATCHED_POPCEN_GPKG`, … (`_status`).
 - `ea_type`: DELIN/SPLIT → `DELINEATED` sy 2026; MERG → `MERGED` sy 2026; else `RETAINED` sy 2024.
+  `_earf_v2` (2026-12-11): that sy is only the fallback; the PSO's own Source Year (EARF, else GPKG `sy`) wins
+  (`input_source_year` in matching.py, both `sy_val` sites in gpkg_manager.py).
+- GPKG `code` is a **feature class** (1004 EA, 1003 barangay; seen in every real PSO layer), never an EA code.
+  `_earf_v2` reads it as one only when it has 6 digits (`core/algorithm.py` `ea_code_of`). Before 2026-12-11 V2
+  read it as the new EA code, so every Final EARF Prelim EA Code was `001004`.
+- Prelim EA Code = PSO new EA code: EARF *New Enumeration Area Code*, else GPKG `new_ean`, else the geocode's EA.
+  Adams 02801 (real PSO data): EA 001000 split into `001000` + `005001`, recoded `001000` + `005000`; both
+  pieces keep the 2024 geocode, so `load_records_from_exported_gpkg` looks up the recoded EAN before the geocode.
+- Final EARF 2024 columns: POPCEN households, else the EARF 2024 estimate (`number_of_households` /
+  `number_of_buildings` carried by matching); never the 2026 counts.
+- Final EARF / PCD column 7 ("EA nnnnnn", under 2024 EARF) names the 2024 `ean`, not the recoded EAN
+  (user decision 2026-12-11); only an EA with no 2024 code falls back to the final code.
+- Number of EAs (Final col 6 / PCD col 7): 1 on the first row of each 2024 EA geocode, blank on later split
+  pieces; province row = count of 2024 EAs (`seen_2024`), filled after the rows (user decision 2026-12-11).
 - GPKG deliverable holds **only polygons from loaded EA sources**, never EARF/POPCEN-only rows.
 - Output schema (`MATCHED_GPKG_FIELD_DEFINITIONS`): map_uuid, ea_geocode, bgy_geocode, province_code,
-  city_mun_code, barangay_code, ean, region_code, region, province, city_mun, barangay, name (`EA <ean>`), code,
+  city_mun_code, barangay_code, ean, region_code, region, province, city_mun, barangay, name (`EA <ean>`), code (feature class, 1004),
   correspondence_geocode (`<ea_geocode>:<map_uuid>:<sy>`), remarks, hhcount (int), bldgcount (int), ea_type, sy.
   Codes are zero-padded strings (`region_code` zfill 2, province 3, city_mun 2, barangay 3).
 - Duplicate/missing `map_uuid`: original → new random `uuid4` on **every** export (Altavas `00401013003000` split

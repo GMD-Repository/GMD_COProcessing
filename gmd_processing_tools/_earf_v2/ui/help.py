@@ -63,8 +63,16 @@ HELP_HTML = f"""
     <li>A geocode with several EARF / GeoPackage rows (a delineated EA) gives one row each, paired by new EA code.</li>
     <li><b>HH Count</b> / <b>Bldg Count</b> come from the GeoPackage first, then the EARF. <b>HH Diff</b> is the
         EARF minus the POPCEN household count.</li>
-    <li><b>EA Type</b> is RETAINED, DELINEATED or MERGED; <b>Source Year</b> is 2024 for RETAINED, else 2026.
-        <b>Recoded EAN</b> is computed per barangay.</li>
+    <li><b>New EAN</b> (the Final EARF's Prelim EA Code) is the PSO's new EA code: the EARF, else the GeoPackage
+        <i>new_ean</i>, else the polygon geocode's EA. The GeoPackage <i>code</i> (1004 EA, 1003 barangay) is a
+        feature class, never an EA code.</li>
+    <li>The Final EARF's 2024 columns hold 2024 values only: POPCEN households, else the EARF's 2024 estimate.
+        A split piece the EARF leaves blank stays blank. In the Final EARF and the PCD, the EA name column
+        under 2024 EARF names the 2024 EA (a split piece 005000 from EA 001000 reads EA 001000), and
+        <b>Number of EAs</b> counts each 2024 EA once: a split piece after the first is blank.</li>
+    <li><b>EA Type</b> is RETAINED, DELINEATED or MERGED. <b>Source Year</b> is the PSO's (EARF, else the
+        GeoPackage <i>sy</i>); when blank, 2024 for RETAINED, else 2026. <b>Recoded EAN</b> is computed per
+        barangay.</li>
   </ul>
 
   {_H3}Buttons</h3>

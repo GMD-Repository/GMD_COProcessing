@@ -21,7 +21,7 @@ from typing import Dict, List, Optional, Tuple, Any, Set
 
 from .lookups import at_level, text
 
-from ..core.algorithm import to_whole_number_str
+from ..core.algorithm import ea_code_of, to_whole_number_str
 
 
 DEFAULT_FINAL_EXPORT_ROOT = r"Y:\2026\1Map\Final EARF and geopackages"
@@ -1139,17 +1139,19 @@ def export_matched_to_excel(
     current_row = 6
 
     # Calculate overall totals for Province row
-    tot_eas = len(records)
+    # Number of EAs sits under 2024 EARF: each 2024 EA counts once (a split one on its first row only)
+    seen_2024, prov_row = set(), current_row
     tot_hh = 0
     tot_bldg = 0
     for r in records:
         try:
-            p_hh = r.get("household_count") or r.get("earf_household_count") or r.get("no_of_households") or r.get("popcen_households") or 0
+            # this total sits in the 2024 EARF columns: the same 2024 values as the EA rows below
+            p_hh = r.get("no_of_households") or r.get("popcen_households") or r.get("number_of_households") or 0
             tot_hh += int(p_hh)
         except Exception:
             pass
         try:
-            p_bldg = r.get("building_count") or r.get("earf_building_count") or r.get("number_of_buildings") or 0
+            p_bldg = r.get("number_of_buildings") or 0
             tot_bldg += int(p_bldg)
         except Exception:
             pass
@@ -1158,13 +1160,13 @@ def export_matched_to_excel(
     prov_gc = f"{resolved_prov_code}00000000000"
     if is_pcd:
         prov_row_vals = [
-            prov_gc, prov_gc, resolved_prov_code, "00", "000", "000000", tot_eas,
+            prov_gc, prov_gc, resolved_prov_code, "00", "000", "000000", "",
             resolved_prov_name,
             "", "", "", ""
         ]
     else:
         prov_row_vals = [
-            prov_gc, resolved_prov_code, "00", "000", "000000", tot_eas,
+            prov_gc, resolved_prov_code, "00", "000", "000000", "",
             resolved_prov_name, tot_hh, tot_bldg,
             "", "", "", "", "", "", ""
         ]
@@ -1299,8 +1301,8 @@ def export_matched_to_excel(
                 if not ea_gc or len(ea_gc) != 14:
                     ea_gc = f"{bgy_gc}{gpkg_ean}"
 
-                p_hh_val = r.get("no_of_households") or r.get("popcen_households") or ""
-                p_bldg_val = r.get("building_count") or r.get("number_of_buildings") or ""
+                p_hh_val = r.get("no_of_households") or r.get("popcen_households") or r.get("number_of_households") or ""
+                p_bldg_val = r.get("number_of_buildings") or ""  # 2024 estimate, not the 2026 building_count
 
                 e_hh_val = r.get("household_count") or r.get("earf_household_count") or p_hh_val or ""
                 e_bldg_val = r.get("building_count") or r.get("earf_building_count") or p_bldg_val or ""
@@ -1318,17 +1320,22 @@ def export_matched_to_excel(
 
                 is_merged = (ea_t == "MERGED")
                 is_absorbed = (id(r) in absorbed_set) and not r.get("from_exported_gpkg")
+                key_2024 = f"{bgy_gc}{ean_raw}"
+                n_eas = "" if key_2024 in seen_2024 or (is_pcd and is_absorbed) else 1  # the PCD drops absorbed EAs
+                if n_eas:
+                    seen_2024.add(key_2024)
 
                 if is_pcd:
                     if is_absorbed:
                         continue
-                    effective_name_ean = final_ea or prelim_ea or ean_raw
+                    # Column (7) sits under 2024 EARF: name the 2024 (POPCEN) EA; an EA with none keeps its final code
+                    effective_name_ean = ean_raw if ean_raw.strip("0") else (final_ea or prelim_ea or ean_raw)
                     old_ea_gc = f"{p_c.zfill(3)}{m_c.zfill(2)}{b_code.zfill(3)}{ean_raw.zfill(6)}"
                     # PCD: Kept Household Count and Building Count from 2026 Preliminary EA (Cols J & K).
                     # Columns H (2024 HH Count), I (2024 Bldg Count), J (Prelim EA), N (EA Type), O (Source Year) removed.
                     # Column Remarks has values cleared. Added Old Geocode at left side of Prov column.
                     ea_row_vals = [
-                        ea_gc, old_ea_gc, p_c, m_c, b_code, ean_raw, 1,
+                        ea_gc, old_ea_gc, p_c, m_c, b_code, ean_raw, n_eas,
                         f"EA {effective_name_ean}",
                         final_ea,
                         int(e_hh_val) if str(e_hh_val).isdigit() else e_hh_val,
@@ -1339,7 +1346,7 @@ def export_matched_to_excel(
                     # Absorbed EA in Final EARF: columns J, K, L, and M have NO values
                     effective_name_ean = ean_raw
                     ea_row_vals = [
-                        ea_gc, p_c, m_c, b_code, ean_raw, 1,
+                        ea_gc, p_c, m_c, b_code, ean_raw, n_eas,
                         f"EA {effective_name_ean}",
                         int(p_hh_val) if str(p_hh_val).isdigit() else p_hh_val,
                         int(p_bldg_val) if str(p_bldg_val).isdigit() else p_bldg_val,
@@ -1347,9 +1354,10 @@ def export_matched_to_excel(
                         ea_t, src_y, rem_str
                     ]
                 else:
-                    effective_name_ean = final_ea or prelim_ea or ean_raw
+                    # Column (7) sits under 2024 EARF: name the 2024 (POPCEN) EA; an EA with none keeps its final code
+                    effective_name_ean = ean_raw if ean_raw.strip("0") else (final_ea or prelim_ea or ean_raw)
                     ea_row_vals = [
-                        ea_gc, p_c, m_c, b_code, ean_raw, 1,
+                        ea_gc, p_c, m_c, b_code, ean_raw, n_eas,
                         f"EA {effective_name_ean}",
                         int(p_hh_val) if str(p_hh_val).isdigit() else p_hh_val,
                         int(p_bldg_val) if str(p_bldg_val).isdigit() else p_bldg_val,
@@ -1403,6 +1411,8 @@ def export_matched_to_excel(
 
                 ws1.row_dimensions[current_row].height = 20
                 current_row += 1
+
+    ws1.cell(row=prov_row, column=7 if is_pcd else 6, value=len(seen_2024))
 
     # Format Column Widths for Sheet 1
     if is_pcd:
@@ -2842,9 +2852,7 @@ class POPCENDatabase:
             if final_ean.isdigit() and len(final_ean) < 6:
                 final_ean = final_ean.zfill(6)
 
-            code_val = to_whole_number_str(d.get("code") or "").replace(".0", "").strip()
-            if not (code_val.isdigit() and len(code_val) == 6):
-                code_val = ""  # the layer's feature-class code (1004 EA, 1003 barangay), not an EA code
+            code_val = ea_code_of(d.get("code"))
 
             ea_type = str(d.get("ea_type") or "RETAINED").strip().upper()
             if "MERG" in ea_type:
@@ -2875,10 +2883,11 @@ class POPCENDatabase:
             matched_db = None
             if m_uuid and m_uuid in db_by_uuid:
                 matched_db = db_by_uuid[m_uuid]
-            elif ea_gc and ea_gc in db_by_ea_gc:
-                matched_db = db_by_ea_gc[ea_gc]
+            # the recoded EAN first: split pieces share one 2024 geocode, so ea_gc alone picks the wrong piece
             elif (bgy_gc, final_ean) in db_by_bgy_final_ean:
                 matched_db = db_by_bgy_final_ean[(bgy_gc, final_ean)]
+            elif ea_gc and ea_gc in db_by_ea_gc:
+                matched_db = db_by_ea_gc[ea_gc]
             elif (bgy_gc, code_val) in db_by_bgy_prelim_ean:
                 matched_db = db_by_bgy_prelim_ean[(bgy_gc, code_val)]
             elif (bgy_gc, final_ean) in db_by_bgy_orig_ean:
@@ -2888,10 +2897,9 @@ class POPCENDatabase:
             if matched_db:
                 orig_2024_ea = to_whole_number_str(matched_db.get("ean") or "").replace(".0", "").strip()
             if not orig_2024_ea:
+                # not from the new code's first 3 digits: a split piece 005001 can come from EA 001000 (Adams)
                 if ea_type == "RETAINED":
                     orig_2024_ea = final_ean
-                elif code_val and code_val.isdigit() and len(code_val) >= 3:
-                    orig_2024_ea = f"{int(code_val[:3]):03d}000"
                 elif final_ean and final_ean.isdigit() and len(final_ean) >= 3:
                     orig_2024_ea = f"{int(final_ean[:3]):03d}000"
                 else:
@@ -2903,8 +2911,9 @@ class POPCENDatabase:
             base_hh = ""
             base_bldg = ""
             if matched_db:
-                base_hh = to_whole_number_str(matched_db.get("no_of_households") or matched_db.get("popcen_households") or matched_db.get("household_count") or "").replace(".0", "").strip()
-                base_bldg = to_whole_number_str(matched_db.get("number_of_buildings") or matched_db.get("building_count") or "").replace(".0", "").strip()
+                # 2024 values only (POPCEN, else the EARF's 2024 estimate), never the 2026 counts
+                base_hh = to_whole_number_str(matched_db.get("no_of_households") or matched_db.get("popcen_households") or matched_db.get("number_of_households") or "").replace(".0", "").strip()
+                base_bldg = to_whole_number_str(matched_db.get("number_of_buildings") or "").replace(".0", "").strip()
             elif ea_type == "RETAINED":
                 base_hh = hhcount
                 base_bldg = bldgcount

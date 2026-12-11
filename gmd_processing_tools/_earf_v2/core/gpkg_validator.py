@@ -10,6 +10,8 @@ and exports multi-sheet Excel reports adhering strictly to official specificatio
 import os
 from typing import Dict, List, Any, Optional, Set, Tuple
 
+from .algorithm import ea_code_of  # `code` is a feature-class code (1004) unless it has 6 digits
+
 try:
     import openpyxl
     from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
@@ -237,7 +239,7 @@ def run_gpkg_validations(
         mun = _clean_str(r.get("city_mun"))
         brgy = _clean_str(r.get("barangay"))
         ean = _clean_str(r.get("ean"))
-        new_ean = _clean_str(r.get("new_ean") or r.get("code"))
+        new_ean = _clean_str(r.get("new_ean") or ea_code_of(r.get("code")))
 
         if m_uuid and m_uuid.lower() not in ("nan", "none", "null"):
             map_uuid_counts[m_uuid] = map_uuid_counts.get(m_uuid, 0) + 1
@@ -262,7 +264,7 @@ def run_gpkg_validations(
         mun = _clean_str(r.get("city_mun"))
         brgy = _clean_str(r.get("barangay"))
         ean = _clean_str(r.get("ean"))
-        new_ean = _clean_str(r.get("new_ean") or r.get("code"))
+        new_ean = _clean_str(r.get("new_ean") or ea_code_of(r.get("code")))
         ea_type_raw = _clean_str(r.get("ea_type"))
         ea_type_norm = ea_type_raw.upper()
         sy = _clean_str(r.get("sy"))
@@ -533,7 +535,7 @@ def generate_gpkg_validation_excel_report(output_file: str, validation_results: 
                 elif h_low == "ean":
                     val = item.get("ean", "")
                 elif h_low == "new_ean":
-                    val = item.get("new_ean") or item.get("code") or ""
+                    val = item.get("new_ean") or ea_code_of(item.get("code"))
                 elif h_low == "ea_type":
                     val = item.get("ea_type", "")
                 elif h_low == "hh_count":

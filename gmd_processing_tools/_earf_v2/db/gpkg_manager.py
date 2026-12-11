@@ -45,7 +45,7 @@ import re
 from .database import compute_recoded_enumeration_areas
 from .lookups import at_level, text
 
-from ..core.algorithm import build_geocode, GPKG_EARF_FIELDS, to_whole_number_str
+from ..core.algorithm import build_geocode, ea_code_of, GPKG_EARF_FIELDS, to_whole_number_str
 
 
 GPKG_FILENAME = "consolidated_ea.gpkg"
@@ -322,12 +322,15 @@ def export_matched_records_to_gpkg(
                                 break
 
                     ean = ""
-                    for e_k in ("new_ean", "ean", "ea", "code"):
+                    for e_k in ("new_ean", "ean", "ea"):
                         if e_k in fnames_lower:
                             val = feat[fnames_lower[e_k]]
                             if val is not None and str(val).strip().lower() not in ("null", "nan", ""):
                                 ean = to_whole_number_str(val).strip()
                                 break
+                    if not ean:  # as the reader: a real 6-digit code, else the geocode's EA
+                        ean = ea_code_of(feat[fnames_lower["code"]]) if "code" in fnames_lower else ""
+                        ean = ean or (gc[8:] if len(gc) == 14 and gc.isdigit() else "")
 
                     bgy = gc[:8] if len(gc) >= 8 else ""
 
@@ -430,7 +433,7 @@ def export_matched_records_to_gpkg(
                 "map_uuid": poly["m_uuid"],
                 "geocode": poly["gc"],
                 "ean": poly["ean"],
-                "new_ean": to_whole_number_str(a.get("new_ean") or a.get("code") or "").replace(".0", "").strip(),
+                "new_ean": to_whole_number_str(a.get("new_ean") or ea_code_of(a.get("code"))).replace(".0", "").strip(),
                 "ea_type": a.get("ea_type") or "",
                 "remarks": a.get("remarks") or "",
                 "province_code": poly["bgy_gc"][:3] if len(poly["bgy_gc"]) >= 3 else "",
@@ -650,6 +653,10 @@ def export_matched_records_to_gpkg(
             else:
                 ea_type_val = "RETAINED"
                 sy_val = "2024"
+            # the PSO's own Source Year (EARF, else this polygon's sy) wins over the type rule
+            sy_in = to_whole_number_str(r.get("input_source_year") or attrs.get("sy") or meta.get("sy") or "").replace(".0", "").strip()
+            if len(sy_in) == 4 and sy_in.isdigit():
+                sy_val = sy_in
 
             corr_code = f"{ea_gc}:{m_uuid}:{sy_val}".replace(".0", "")
             feat.setAttribute("correspondence_geocode", corr_code)
@@ -858,6 +865,10 @@ def export_matched_records_to_gpkg(
             else:
                 ea_type_val = "RETAINED"
                 sy_val = "2024"
+            # the PSO's own Source Year (EARF, else this polygon's sy) wins over the type rule
+            sy_in = to_whole_number_str(r.get("input_source_year") or orig_attrs.get("sy") or meta.get("sy") or "").replace(".0", "").strip()
+            if len(sy_in) == 4 and sy_in.isdigit():
+                sy_val = sy_in
 
             # Correspondence code: ea_geocode + ":" + map_uuid + ":" + sy (strictly no decimals)
             corr_code = f"{ea_gc}:{m_uuid}:{sy_val}".replace(".0", "")

@@ -137,6 +137,13 @@ def to_whole_number_str(val) -> str:
     return s
 
 
+def ea_code_of(value) -> str:
+    """A layer's `code` read as an EA code: only a 6-digit value counts.
+    PSO EA layers keep a feature-class code there (1004 EA, 1003 barangay), which is never an EA code."""
+    s = to_whole_number_str(value)
+    return s if len(s) == 6 and s.isdigit() else ""
+
+
 def build_geocode(row_dict, field_map=None):
     """
     Concatenate zero-padded code segments into one 14-digit geocode string,

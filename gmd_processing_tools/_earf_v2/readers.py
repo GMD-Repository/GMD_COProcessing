@@ -173,7 +173,7 @@ def gpkg_rows_from_frame(df, taken_uuids):
         "ea_type": col("ea_type", "type", "ea type"), "eacount": col("eacount", "ea_count", "number_of_eas",
                                                                       "number of eas"),
         "hhcount": col("hhcount", "hh_count"), "bldgcount": col("bldgcount", "bldg_count"),
-        "sy": col("sy", "source_year", "year"), "code": col("code", "new_ean"),
+        "sy": col("sy", "source_year", "year"), "code": col("code"),
         "remarks": col("remarks", "remark", "notes", "description"),
         "layer_source": col("layer_source", "layer", "source"), "source_file": col("source_file", "filename", "file"),
         "geom_status": col("geom_status", "geometry_status", "geometry", "geom"),

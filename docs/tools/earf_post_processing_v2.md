@@ -57,8 +57,18 @@ flowchart LR
 4. **Join.** All geocodes from the three sources are outer-joined. A geocode with several EARF / GeoPackage rows
    (a delineated EA) gives one row each, paired by new EA code.
 5. **Values.** HH Count and Bldg Count come from the GeoPackage first, then the EARF. HH Diff is the EARF count
-   minus the POPCEN count. EA Type is RETAINED, DELINEATED or MERGED, and Source Year is 2024 for RETAINED and
-   2026 otherwise. Recoded EAN is computed per barangay.
+   minus the POPCEN count. EA Type is RETAINED, DELINEATED or MERGED. Source Year is the PSO's own value (EARF,
+   else the GeoPackage `sy`); when it is blank, 2024 for RETAINED and 2026 otherwise. Recoded EAN is computed per
+   barangay.
+   - **New EAN** (the Final EARF's *Prelim Enumeration Area Code*) is the PSO's new EA code: the EARF's New
+     Enumeration Area Code, else the GeoPackage `new_ean`, else the EA of the polygon's geocode. The GeoPackage
+     `code` field (1004 for an EA, 1003 for a barangay) is a feature class and is never read as an EA code.
+   - The Final EARF's **2024 EARF** columns hold 2024 values only: POPCEN households, else the EARF's 2024
+     estimate, and the EARF's 2024 building estimate. A split piece that the EARF leaves blank stays blank.
+   - In the Final EARF and the PCD, the EA name column under **2024 EARF** names the 2024 EA: a split piece
+     renumbered 005000 from EA 001000 reads "EA 001000". An EA with no 2024 EA keeps its final code.
+   - **Number of EAs** counts each 2024 EA once: the split piece after the first is blank, and the province
+     row shows the number of 2024 EAs (Adams: 4, though the PCD lists 5 final EAs).
 6. **Flags.** The validation flags (FLAG-01 to FLAG-05) are computed, and the result replaces the previous match.
 
 ## Match status
