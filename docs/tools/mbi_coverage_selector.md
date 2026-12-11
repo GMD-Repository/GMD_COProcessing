@@ -2,7 +2,8 @@
 
 **Script:** [`gmd_processing_tools/mbi_coverage_selector.py`](../../gmd_processing_tools/mbi_coverage_selector.py)
 (tabs: [`_mbi_bgy_selector.py`](../../gmd_processing_tools/_mbi_bgy_selector.py),
-[`_mbi_ea_selector.py`](../../gmd_processing_tools/_mbi_ea_selector.py))
+[`_mbi_ea_selector.py`](../../gmd_processing_tools/_mbi_ea_selector.py); shared code:
+[`_mbi_common.py`](../../gmd_processing_tools/_mbi_common.py); look: [`ui/ui_kit.py`](../../ui/ui_kit.py))
 **Menu:** GMD CO Processing › MBI Coverage Selector
 
 Decides who covers each MBI (gap, overlap or disputed area) in two steps, in one window. The
@@ -42,9 +43,9 @@ come from GEMMA's MBI Validator (`ref_mbi_reviewed-….gpkg`, layer `remaining_c
    `ea_geocode`).
 4. **Barangay Layers**: tick every layer the involved barangays come from (**Select All** / **Clear**;
    **Selected layers: n / m** shows the count).
-5. Click **Load MBI Cases** (green). **Cancel** stops a running load. **Clear** empties the viewer and the log.
-6. Tick the **Role / Status** box of the covering barangay in each case.
-7. Click **Apply Coverage** (writes `assigned_bgy`). Optional: **Join MBI to Barangays**, **Export GPKG + CSV**.
+5. Click **Load MBI Cases** (green, below the inputs, always in view). **Cancel** stops a running load. **Clear** empties the viewer and the log.
+6. Tick the box in the **Barangay** cell of the covering barangay in each case (the row turns green).
+7. Click **Apply Coverage** (writes `assigned_bgy`). Optional: **Export GPKG + CSV**.
 8. Click **Choose EAs in the EA Selector Tab →**.
 
 **EA Selector tab**
@@ -124,11 +125,12 @@ flowchart LR
 
 **Right panel:** search box, the case filter drop-down (All cases, Pending, Partly covered, Covered, Newly detected,
 Still detected, No longer detected, Not checked, Overlaps, Gaps, then one entry per level). Columns:
-**MBI Case / Bgy Geocode**, **Detection**, **MBI Level**, **Barangay**, **City / Municipality**, **Bldg Pts**,
-**Role / Status**.
+**MBI Case / Bgy Geocode**, **Detection**, **MBI Level**, **Bldg Pts**, **Barangay** (with the tick box),
+**City / Municipality**. A ticked barangay row turns green; the case row's Barangay cell shows the case
+status colour. Hover the Barangay cell for the details. Once a barangay is ticked, the case row's Barangay and City / Municipality cells name the
+chosen barangay(s) instead of the involved ones.
 
-**From 1 to 2:** **Choose EAs in the EA Selector Tab →** refuses when **Coverage field:** is not
-`assigned_bgy`, or when no MBI is covered or partly covered. Ticked barangay layers that carry `ea_geocode`
+**From 1 to 2:** **Choose EAs in the EA Selector Tab →** refuses when no MBI is covered or partly covered. Ticked barangay layers that carry `ea_geocode`
 are pre-ticked on the EA tab.
 
 ---
@@ -138,8 +140,7 @@ are pre-ticked on the EA tab.
 - **Barangay key:** the first 8 digits (`BGY_DIGITS` = 8; a 13-digit code is zero-padded to 14). An EA's
   barangay comes from the EA layer's barangay field, else the 8-digit prefix, else the longest prefix.
   See [Geocodes](../README.md#geocodes).
-- **EAs within [5.0] m of a gap** (0–1000): shown only when the layer has `assigned_bgy` (barangay mode,
-  automatic).
+- Gap search distance: fixed at 5 m (`GAP_SEARCH_M`) in barangay mode (layer has `assigned_bgy`).
 
 | MBI | EAs offered |
 |-----|-------------|
@@ -156,11 +157,12 @@ are pre-ticked on the EA tab.
 **Barangay name fallback:** from the other rows of the MBI layer, else from the ticked EA layers
 (`barangay` / `bgy_name` / `brgy_name` / `barangay_name`).
 
-**Right panel columns:** **MBI Case / EA Geocode**, **MBI Level**, **Barangay**, **EA Name**, **Bldg Pts**,
-**Role / Status**.
+**Right panel columns:** **MBI Case / EA Geocode**, **MBI Level**, **Bldg Pts**, **Barangay** (with the tick
+box on the case row), **EA Name**. A ticked case row and its covering EA rows turn green. Hover the Barangay
+cell for the details. Once ticked, the case row's **EA Name** cell names the covering EA(s).
 
-**Field names** must match `[A-Za-z_][A-Za-z0-9_]*`. On the EA tab the coverage, status and `ea_role` names
-must all differ and none may be `assigned_bgy`; otherwise the box turns red and Apply / Export are disabled.
+**Field names** are fixed: `assigned_bgy` (Barangay tab), `assigned_ea`, `coverage_status` and `ea_role`
+(EA tab).
 
 ---
 
@@ -171,8 +173,7 @@ must all differ and none may be `assigned_bgy`; otherwise the box turns red and 
 | Output | Contents |
 |--------|----------|
 | `ppp_mbi` (memory layer) | Name = province codes (first 3 digits) of the ticked barangay layers joined by `_`, + `_mbi` (else `mbi`). One row per involved barangay. Fields: `case_uuid`, `geocode`, `region`, `province`, `city_mun`, `barangay`, `source`, `mbi_level`, `involved_areas`, `involved_bgys`, `count_involved_areas`, `mbi_type`, `num_bldg_pts`, `detection`, `ref_case_uuid`, `ref_mbi_type`, `ref_status`, `ref_remarks`. Styled by detection |
-| `assigned_bgy` | Covering geocodes, comma-joined in tick order, on every row of the case (**Coverage field:**, default `assigned_bgy`) |
-| `Barangays + MBI` (memory layer, **Join MBI to Barangays**) | Ticked barangay layers plus each kept part with `bgy_part` = `MBI` / `is_mbi` = 1, hatched magenta. Enabled only with barangay layers ticked |
+| `assigned_bgy` | Covering geocodes, comma-joined in tick order, on every row of the case (fixed name: the EA Selector reads it) |
 | `<ppp_mbi>_<YYYYMMDD_HHMMSS>.gpkg` | Layer `<ppp_mbi>`, plus `mbi_bgy_joined` when barangay layers are ticked and kept parts exist |
 | `<ppp_mbi>_<stamp>.csv` | One row per case × barangay: `case_uuid`, `detection`, `ref_case_uuid`, `ref_status`, `mbi_type`, `mbi_level`, `mbi_area_m2`, `num_bldg_pts`, `bgy_geocode`, `barangay`, `city_mun`, `province`, `ea_names`, `bgy_bldg_in_mbi`, `bgy_part_m2`, `bgy_kept_m2`, `bgy_kept_bldg`, `chosen`, `<coverage field>` |
 
@@ -180,8 +181,8 @@ must all differ and none may be `assigned_bgy`; otherwise the box turns red and 
 
 | Output | Contents |
 |--------|----------|
-| `assigned_ea` (**Coverage field:**) | Covering EA geocode(s) on the covering barangay's rows |
-| `coverage_status` (**Status field:**) | `1_Covered` · `2_Not Covered` · `3_Partially Covered`. Rows of barangays not chosen get NULL `assigned_ea` and `2_Not Covered` |
+| `assigned_ea` | Covering EA geocode(s) on the covering barangay's rows |
+| `coverage_status` | `1_Covered` · `2_Not Covered` · `3_Partially Covered`. Rows of barangays not chosen get NULL `assigned_ea` and `2_Not Covered` |
 | `ppp_mbi_ea_clipped` (memory layer) | Replaced on each Apply: one feature per ticked EA (`1_Covered`), plus not-covered rows and leftovers (`2_Not Covered`) |
 | `mbi_ea_coverage_<stamp>.gpkg` | Layers `mbi_ea_coverage` and `mbi_ea_coverage_parts` |
 | `mbi_ea_coverage_<stamp>.csv` | Decision log |
@@ -201,7 +202,7 @@ must all differ and none may be `assigned_bgy`; otherwise the box turns red and 
 | No Detection values | No **Remaining MBI Layer** was picked. Pick it (or Browse GPKG…) and load again |
 | Everything is *Newly detected* | Check the remaining layer covers the same area and its `mbi_type` says Gap / Overlap / Disputed |
 | Can tick only one barangay in an overlap | Sharing needs 3+ barangays with all their layers ticked, each holding a part |
-| **Choose EAs in the EA Selector Tab →** refuses | Keep **Coverage field:** as `assigned_bgy` and apply at least one covered or partly covered MBI |
+| **Choose EAs in the EA Selector Tab →** refuses | Apply at least one covered or partly covered MBI |
 | Fewer EA cases than MBIs | MBIs without `assigned_bgy` and *No longer detected* MBIs are skipped (see the log) |
 | No EA found | Tick the EA layer of that barangay; its geocodes must share the barangay's first 8 digits |
 | Field box red, Apply disabled | Use letters, digits, `_`; keep the names different and not `assigned_bgy` |
