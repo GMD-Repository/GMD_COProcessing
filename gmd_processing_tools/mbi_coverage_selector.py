@@ -44,10 +44,12 @@ HELP_SUBTITLE = "How the Barangay Selector and the EA Selector work, step by ste
 # The two tabs live in modules whose names start with "_", so the plugin menu does not list them.
 BGY_MODULE = ("_mbi_bgy_selector.py", "gmd_mbi_bgy_selector")
 EA_MODULE = ("_mbi_ea_selector.py", "gmd_mbi_ea_selector")
-TAB_ICONS = {TAB_BGY: "icons/mbi_bgy_selector.svg", TAB_EA: "icons/mbi_ea_selector.svg"}
+COMMON_MODULE = "_mbi_common"   # shared by both tabs (`from _mbi_common import ...`)
+UI_KIT = ("ui", "ui_kit")   # the plugin's shared design system (ui/ui_kit.py + ui/lucide.py)
 
-HELP_DARK_SWAPS = [("#111827", "#ECEFF1"), ("#1f2937", "#ECEFF1"), ("#374151", "#B0BEC5"),
-                   ("#4b5563", "#B0BEC5"), ("#f9fafb", "#1E2327"), ("#e5e7eb", "#455A64")]
+# Help HTML colours -> the ui_kit dark tokens (text_primary, text_secondary, surface_sunk, border_default)
+HELP_DARK_SWAPS = [("#111827", "#f2f3f4"), ("#1f2937", "#f2f3f4"), ("#374151", "#a5a8ad"),
+                   ("#4b5563", "#a5a8ad"), ("#f9fafb", "#1f2022"), ("#e5e7eb", "#2e3033")]
 
 _H3 = 'style="color:#111827; font-size:14px; border-bottom:1px solid #e5e7eb; padding-bottom:4px;"'
 _TABLE = 'width="100%" cellpadding="6" cellspacing="0" style="border:1px solid #e5e7eb; font-size:11px;"'
@@ -80,8 +82,8 @@ HELP_HTML = f"""
     <tr><td {_TD}>From 1 to 2</td>
         <td>In the Barangay Selector click <b>Choose EAs in the EA Selector Tab →</b>. It applies any pending choices,
         switches to the EA Selector tab and picks the same MBI layer and building points there; ticked barangay layers
-        that carry <i>ea_geocode</i> are pre-ticked as EA layers. It refuses when the <i>Coverage field</i> is not
-        <i>assigned_bgy</i>, or when no MBI is covered or partly covered yet. Tick the EA layers, then click
+        that carry <i>ea_geocode</i> are pre-ticked as EA layers. It refuses when no MBI is covered or partly covered
+        yet. Tick the EA layers, then click
         <b>Load MBI Cases</b>.</td></tr>
   </table>
 
@@ -119,12 +121,12 @@ HELP_HTML = f"""
     <li>Read the <b>Detection</b> column: <b>Still detected</b>, <b>Newly detected</b> (the whole row is
         <b style="color:#558b2f;">light green</b>), <b>No longer detected</b> (grey, nothing to cover) or
         <b>Not checked</b> (blue-grey cell: the MBI Layer has no MBI of its type — still to be covered).</li>
-    <li>In the list, <b>tick the Role / Status box of the barangay that covers</b> each MBI. An overlap that runs
+    <li>In the list, <b>tick the box in the Barangay cell of the barangay that covers</b> each MBI. An overlap that runs
         across three or more barangays can be <b>shared out</b>: tick more than one barangay and each keeps only its
         own part (see <i>Shared Overlaps</i> below).</li>
     <li>Click <b>Apply Coverage</b> to write your choices into the <i>ppp_mbi</i> layer (<i>assigned_bgy</i>).
         No coverage status is written here — the EA Selector writes it.</li>
-    <li>Optional: <b>Join MBI to Barangays</b> and <b>Export GPKG + CSV</b>.</li>
+    <li>Optional: <b>Export GPKG + CSV</b>.</li>
     <li><b>Next:</b> click <b>Choose EAs in the EA Selector Tab →</b>.</li>
   </ol>
 
@@ -175,8 +177,9 @@ HELP_HTML = f"""
         already applied to it.</td></tr>
     <tr><td {_TD}>Building Points</td>
         <td><b>Case row:</b> building points inside the MBI. <b>Barangay rows:</b> the points whose <i>Geocode
-        field</i> (auto: bgy_geocode, geocode, then ea_geocode) is the barangay's geocode <b>or starts with it</b>.
-        Optional.</td></tr>
+        field</i> (auto: bgy_geocode, geocode, then ea_geocode) is the barangay's geocode <b>or starts with it</b>
+        (a 14-digit barangay code such as 00301025000000 matches by its first 8 digits, so EA geocodes like
+        00301025002000 count). Optional.</td></tr>
     <tr><td {_TD}>Barangay Layers</td>
         <td>Click every barangay layer the involved barangays come from, or use <b>Select All</b> / <b>Clear</b>
         (matched on <i>geocode</i> /
@@ -193,7 +196,7 @@ HELP_HTML = f"""
         chosen, then <b>✔ Done — covered by &lt;barangay&gt;</b> (green), or <b>Partly covered (x%)</b> (cream) when
         the barangays ticked in a shared overlap do not fill the whole MBI yet.</td></tr>
     <tr><td {_TD}>Barangay rows (below)</td>
-        <td>Each involved barangay with its own <b>Bldg Pts</b>. <b>Tick the Role / Status box of the covering
+        <td>Each involved barangay with its own <b>Bldg Pts</b>. <b>Tick the box in the Barangay cell of the covering
         barangay.</b> A gap, an MBI between <b>two</b> barangays, or an overlap that cannot be shared out takes one
         barangay — ticking one unticks the other. Unticking every barangay makes the case Pending again.</td></tr>
     <tr><td {_TD}>Moving around</td>
@@ -224,14 +227,8 @@ HELP_HTML = f"""
   <h3 {_H3}>Apply, Join and Export</h3>
   <table {_TABLE}>
     <tr><td {_TH}>Apply Coverage</td>
-        <td>Writes the <b>Coverage field</b> (default <i>assigned_bgy</i>): the covering barangay geocode on every row
-        of the case, comma-separated for a shared overlap. Keep the name <i>assigned_bgy</i> — the EA Selector reads
-        it. No-longer-detected MBIs are left untouched.</td></tr>
-    <tr><td {_TD}>Join MBI to Barangays</td>
-        <td>Adds a <i>Barangays + MBI</i> layer: the ticked barangay layers plus one feature per kept MBI part, with
-        the covering barangay's attributes, <b>bgy_part</b> = <i>MBI</i> / <b>is_mbi</b> = <i>1</i>, drawn
-        <b style="color:#c51162;">hatched magenta</b>. Kept parts are cut out of the barangays that released
-        them. Enabled only when barangay layers are ticked.</td></tr>
+        <td>Writes <i>assigned_bgy</i> (a fixed field name — the EA Selector reads it): the covering barangay
+        geocode on every row of the case, comma-separated for a shared overlap. No-longer-detected MBIs are left untouched.</td></tr>
     <tr><td {_TD}>Export GPKG + CSV</td>
         <td><i>ppp_mbi_&lt;date&gt;_&lt;time&gt;.gpkg</i> (the MBI layer, plus <i>mbi_bgy_joined</i> when barangay
         layers are ticked and kept parts exist) and a CSV
@@ -271,7 +268,7 @@ HELP_HTML = f"""
     <li>Optional: pick <b>Building Points</b> so each case and EA shows its building count.</li>
     <li>Click <b style="color:#2e7d32;">Load MBI Cases</b> (green). <b>Cancel</b> stops a running load;
         <b>Clear</b> empties the viewer and the log.</li>
-    <li><b>Tick the Role / Status box on the case row</b> — the EA(s) listed under it cover the MBI. An overlap
+    <li><b>Tick the box in the case row's Barangay cell</b> — the EA(s) listed under it cover the MBI. An overlap
         across several EAs is <b>shared out</b> between them. To pick one EA yourself, <b>right-click its
         row</b>.</li>
     <li>Click <b>Apply Coverage</b>, then <b>Export GPKG + CSV</b>.</li>
@@ -283,9 +280,8 @@ HELP_HTML = f"""
         <td>The <i>ppp_mbi</i> layer of the Barangay Selector (needs <i>case_uuid</i>). Tick <i>Only selected MBI
         features</i> to load part of it and <i>Resume saved coverage choices</i> to pre-tick EAs already stored in
         it. A layer with <i>assigned_bgy</i> automatically lists each MBI under its covering barangay and offers only
-        that barangay's EAs. <b>EAs within … m of a gap</b> (shown only for a layer with <i>assigned_bgy</i>): how
-        close an EA must be to a gap to be offered (default 5 m); the same distance is used for an overlap that no
-        EA holds more than 0.5 m² of.</td></tr>
+        that barangay's EAs. For a gap, the barangay's EAs within 5 m of it are offered;
+        the same distance is used for an overlap that no EA holds more than 0.5 m² of.</td></tr>
     <tr><td {_TD}>EA Layers</td>
         <td>Click every EA layer the covering barangays' EAs come from, or use <b>Select All</b> / <b>Clear</b>
         (matched on <i>ea_geocode</i>). EAs none of
@@ -314,7 +310,7 @@ HELP_HTML = f"""
   <h3 {_H3}>Reading the Case List</h3>
   <table {_TABLE}>
     <tr><td {_TH}>Case row (bold)</td>
-        <td><b>Carries the tickbox</b> — tick it and the EA(s) below cover the MBI. Status is <b>☐ Tick to cover it
+        <td><b>Carries the tickbox</b> — tick it and the EA(s) below cover the MBI. Status is <b>Tick to cover it
         with the EAs below</b> (peach), then <b>✔ Done — covered by &lt;EA&gt;</b> (green), or <b>Partly covered
         (x%)</b> (cream) when the EAs of a shared overlap do not fill the MBI yet.</td></tr>
     <tr><td {_TD}>EA rows (below)</td>
@@ -333,9 +329,9 @@ HELP_HTML = f"""
 
   <h3 {_H3}>Apply Coverage — Fields Written</h3>
   <table {_TABLE}>
-    <tr><td {_TH}>Coverage field<br>(default <i>assigned_ea</i>)</td>
+    <tr><td {_TH}><i>assigned_ea</i></td>
         <td>Code(s) of the covering EA(s), on the covering barangay's row(s). Empty while Pending.</td></tr>
-    <tr><td {_TD}>Status field<br>(default <i>coverage_status</i>)</td>
+    <tr><td {_TD}><i>coverage_status</i></td>
         <td><b>1_Covered</b>, <b>2_Not Covered</b> (Pending, or a barangay not chosen) or <b>3_Partially
         Covered</b> (part of a shared overlap has no covering EA yet). Only the EA Selector writes it.
         <i>assigned_bgy</i> is never changed.</td></tr>
@@ -361,9 +357,6 @@ HELP_HTML = f"""
     <tr><td {_TD}>Only one EA covers an overlap</td>
         <td>The log lists these cases with the reason — usually no other EA holds more than 0.5 m² of the MBI. Check
         the EA layer lines up with the MBI on the map.</td></tr>
-    <tr><td {_TD}>Field name turns red</td>
-        <td>Use letters, digits and underscores only; the Coverage field, Status field and <i>ea_role</i> must all
-        differ, and <i>assigned_bgy</i> cannot be used.</td></tr>
     <tr><td {_TD}>Made a mistake</td>
         <td>Before Apply: <b>Reset Choices</b> or untick the case. After Apply: <b>Edit &gt; Undo</b> or
         <b>Discard Edits</b> on the MBI layer.</td></tr>
@@ -382,7 +375,11 @@ def _tools_dir():
 
 def _load_module(file_name, module_name):
     """Load one tab's module (_mbi_bgy_selector.py / _mbi_ea_selector.py) from this folder."""
-    path = os.path.join(_tools_dir(), file_name)
+    return _load_module_from(_tools_dir(), file_name, module_name)
+
+
+def _load_module_from(folder, file_name, module_name):
+    path = os.path.join(folder, file_name)
     if not os.path.exists(path):
         raise FileNotFoundError(f"{DIALOG_TITLE}: missing {path}")
     spec = importlib.util.spec_from_file_location(module_name, path)
@@ -391,16 +388,92 @@ def _load_module(file_name, module_name):
     return module
 
 
+def _load_tab_modules():
+    """Load both tab modules. They import _mbi_common at load time, so this folder is on
+    sys.path while they load (taken off again after, unless it was there already) and a stale
+    copy of an edited _mbi_common is dropped from sys.modules first."""
+    folder = _tools_dir()
+    added = folder not in sys.path
+    if added:
+        sys.path.append(folder)
+    sys.modules.pop(COMMON_MODULE, None)
+    try:
+        return _load_module(*BGY_MODULE), _load_module(*EA_MODULE)
+    finally:
+        if added and folder in sys.path:
+            sys.path.remove(folder)
+
+
+def _code_stamp():
+    """Modification times of this script and both tab modules. A hidden window built from
+    older code is replaced instead of resumed, so code changes show without restarting QGIS."""
+    stamp = []
+    for name in (os.path.basename(__file__) if "__file__" in globals() else "mbi_coverage_selector.py",
+                 BGY_MODULE[0], EA_MODULE[0], COMMON_MODULE + ".py"):
+        path = os.path.join(_tools_dir(), name)
+        stamp.append(os.path.getmtime(path) if os.path.exists(path) else 0)
+    ui_dir = os.path.join(os.path.dirname(_tools_dir()), UI_KIT[0])
+    for name in ("ui_kit.py", "lucide.py"):
+        path = os.path.join(ui_dir, name)
+        stamp.append(os.path.getmtime(path) if os.path.exists(path) else 0)
+    return tuple(stamp)
+
+
+def _load_ui_kit():
+    """The plugin's ui_kit (ui/ui_kit.py): imported as part of the plugin package when QGIS has
+    loaded it, else straight from the file (with ui/ on sys.path for its lucide import)."""
+    plugin_dir = os.path.dirname(_tools_dir())
+    try:
+        return importlib.import_module(f"{os.path.basename(plugin_dir)}.{UI_KIT[0]}.{UI_KIT[1]}")
+    except ImportError:
+        pass
+    ui_dir = os.path.join(plugin_dir, UI_KIT[0])
+    added = ui_dir not in sys.path
+    if added:
+        sys.path.append(ui_dir)
+    try:
+        return _load_module_from(ui_dir, UI_KIT[1] + ".py", "gmd_mbi_ui_kit")
+    finally:
+        if added and ui_dir in sys.path:
+            sys.path.remove(ui_dir)
+
+
+def extra_qss(kit, t):
+    """Rules this tool adds to ui_kit's window stylesheet: success hints, the case viewer
+    (rows, selection, its own frame inside the tab), the optional Run Check card."""
+    raised = t["surface_raised"]
+    check = kit.lucide.icon_file("check", t["on_accent"])
+    return f"""
+QLabel[kind="hint"][tone="success"] {{ color: {t['success']}; }}
+QTabWidget::pane {{ background: {t['surface_page']}; }}
+QTabWidget QTreeView, QTabWidget QListWidget {{ background: {raised}; border: 1px solid {t['border_default']};
+  border-radius: {kit.RADIUS_CONTROL}px; }}
+QTreeView {{ alternate-background-color: {kit.solid(t['surface_sunk'], raised)};
+  selection-background-color: {kit.solid(t['accent_tint_on'], raised)}; selection-color: {t['text_primary']}; }}
+QGroupBox#runBox {{ background: {kit.solid(t['alert_tint'], raised)}; border-color: {t['alert']}; }}
+QGroupBox#runBox::title {{ color: {t['alert']}; }}
+QTextBrowser {{ background: {raised}; }}
+QCheckBox {{ spacing: 8px; }}
+QCheckBox::indicator, QListWidget::indicator, QTreeView::indicator {{ width: 16px; height: 16px;
+  border: 1px solid {t['border_input']}; border-radius: {kit.RADIUS_CHIP}px; background: {raised}; }}
+QCheckBox::indicator:hover, QListWidget::indicator:hover, QTreeView::indicator:hover {{
+  border-color: {t['text_tertiary']}; }}
+QCheckBox::indicator:checked, QListWidget::indicator:checked, QTreeView::indicator:checked {{
+  background: {t['accent']}; border-color: {t['accent']}; image: url("{check}"); }}
+QCheckBox::indicator:disabled, QTreeView::indicator:disabled {{ background: {t['surface_sunk']};
+  border-color: {t['border_default']}; }}
+"""
+
+
 def make_dialog_class():
     from qgis.PyQt import QtWidgets
-    from qgis.PyQt.QtCore import Qt
+    from qgis.PyQt.QtCore import QEvent, Qt
     from qgis.PyQt.QtGui import QIcon
 
-    bgy_mod = _load_module(*BGY_MODULE)
-    ea_mod = _load_module(*EA_MODULE)
+    bgy_mod, ea_mod = _load_tab_modules()
+    kit = _load_ui_kit()
     BgyPanel = bgy_mod.make_panel_class()
     EAPanel = ea_mod.make_panel_class()
-    themes = bgy_mod.THEMES
 
     def icon(rel):
         path = os.path.join(_tools_dir(), rel)
@@ -420,19 +493,19 @@ def make_dialog_class():
             self.setMinimumSize(900, 600)
             self.resize(1150, 780)
             self.iface = iface
-            self.is_dark = self.palette().color(self.palette().Window).lightness() < 128
+            self.is_dark = kit.is_dark(self)
 
             root = QtWidgets.QVBoxLayout(self)
-            root.setContentsMargins(12, 12, 12, 12)
+            root.setContentsMargins(16, 12, 16, 12)
             root.setSpacing(8)
+            # Header: title, then what the tab in view does.
             self.title_label = QtWidgets.QLabel(DIALOG_TITLE)
+            self.title_label.setProperty("kind", "heading")
             root.addWidget(self.title_label)
             self.sub_label = QtWidgets.QLabel()
+            self.sub_label.setProperty("kind", "muted")
             self.sub_label.setWordWrap(True)
             root.addWidget(self.sub_label)
-            self.sep_line = QtWidgets.QFrame()
-            self.sep_line.setFrameShape(QtWidgets.QFrame.HLine)
-            root.addWidget(self.sep_line)
 
             self.bgy_panel = BgyPanel(iface)
             self.ea_panel = EAPanel(iface)
@@ -441,8 +514,9 @@ def make_dialog_class():
             self.subtitles = {self.bgy_panel: bgy_mod.DIALOG_SUBTITLE, self.ea_panel: ea_mod.DIALOG_SUBTITLE}
 
             self.tabs = QtWidgets.QTabWidget()
-            self.tabs.addTab(self.bgy_panel, icon(TAB_ICONS[TAB_BGY]), TAB_BGY)
-            self.tabs.addTab(self.ea_panel, icon(TAB_ICONS[TAB_EA]), TAB_EA)
+            self.tabs.setDocumentMode(False)
+            self.tabs.addTab(self.bgy_panel, TAB_BGY)
+            self.tabs.addTab(self.ea_panel, TAB_EA)
             help_tab = QtWidgets.QWidget()
             hl = QtWidgets.QVBoxLayout(help_tab)
             hl.setContentsMargins(8, 8, 8, 8)
@@ -454,13 +528,14 @@ def make_dialog_class():
             root.addWidget(self.tabs, 1)
 
             close_row = QtWidgets.QHBoxLayout()
+            close_row.setSpacing(8)
             close_row.addStretch()
-            min_btn = QtWidgets.QPushButton("Minimize")
+            min_btn = kit.button("Minimize")
             min_btn.setMinimumWidth(100)
             min_btn.setToolTip("Minimize this window; the work in both tabs stays as it is.")
             min_btn.clicked.connect(self.showMinimized)
             close_row.addWidget(min_btn)
-            close_btn = QtWidgets.QPushButton("Close")
+            close_btn = kit.button("Close")
             close_btn.setMinimumWidth(100)
             close_btn.setToolTip("Hide this window. Open the tool again to resume where you left off\n"
                                  "(loaded cases and ticks of both tabs are kept until QGIS is closed).")
@@ -469,6 +544,7 @@ def make_dialog_class():
             root.addLayout(close_row)
 
             self._on_tab(self.tabs.currentIndex())
+            kit.prepare(self)   # keyboard focus rings, scaled button heights, styled drop-down rows
             self.apply_theme()
 
         # ──────────────── tabs ────────────────
@@ -487,25 +563,36 @@ def make_dialog_class():
 
         # ──────────────── theme ────────────────
         def apply_theme(self):
-            t = themes[self.is_dark]
-            self.title_label.setStyleSheet(
-                f"font-size: 15px; font-weight: bold; color: {t['title']}; padding: 2px 0;")
-            self.sub_label.setStyleSheet(f"color: {t['sub']}; font-size: 11px; margin-bottom: 4px;")
-            self.sep_line.setStyleSheet(f"color: {t['line']};")
-            self.tabs.setStyleSheet(t["tabs"])
+            """One stylesheet for the whole window (ui_kit + this tool's extra rules)."""
+            for panel in self.panels:
+                panel.apply_theme()
+            # Set once: two setStyleSheet calls in a row on the unshown window keep the first.
+            t, scale = kit.theme(self), kit.font_scale()
+            chevron = kit.lucide.icon_file("chevron-down", t["text_secondary"])
+            chevron_off = kit.lucide.icon_file("chevron-down", t["text_tertiary"])
+            self.setStyleSheet(kit.window_qss(t, scale, chevron, chevron_off)
+                               + kit.scale_px(extra_qss(kit, t), scale))
+            kit.lucide.set_icons(self, t, kit.scale_px(kit.GLYPH, scale))
             html = HELP_HTML
             if self.is_dark:
                 for a, b in HELP_DARK_SWAPS:
                     html = html.replace(a, b)
-            self.help_text.setStyleSheet(t["help"])
             self.help_text.setHtml(html)
 
-        def showEvent(self, event):
-            super().showEvent(event)
-            dark = self.palette().color(self.palette().Window).lightness() < 128
+        def _check_theme(self):
+            dark = kit.is_dark(self)
             if dark != self.is_dark:
                 self.is_dark = dark
                 self.apply_theme()
+
+        def showEvent(self, event):
+            super().showEvent(event)
+            self._check_theme()
+
+        def changeEvent(self, event):
+            super().changeEvent(event)
+            if event.type() == QEvent.PaletteChange:
+                self._check_theme()
 
         # ──────────────── hide / resume ────────────────
         def _hidden(self):
@@ -548,14 +635,17 @@ def show_dialog():
 
     if main is not None:
         # Resume a window that was closed (hidden) or minimized, keeping its work.
+        # A window built from older code (or before stamps existed) is rebuilt instead.
+        stamp = _code_stamp()
         for old in main.findChildren(QDialog, DIALOG_NAME):
-            if hasattr(old, "resume"):
+            if hasattr(old, "resume") and getattr(old, "code_stamp", None) == stamp:
                 old.resume()
                 return old
             old.close()
             old.deleteLater()
 
     dialog = make_dialog_class()(qgis_iface, main)
+    dialog.code_stamp = _code_stamp() if main is not None else None
     dialog.show()
     dialog.raise_()
     dialog.activateWindow()

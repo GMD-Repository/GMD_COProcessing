@@ -58,28 +58,23 @@ MBIs from the Barangay Selector ('ppp_mbi', has 'assigned_bgy'):
 
 import csv
 import os
-import sys
 import traceback
 from datetime import datetime
 
-# ===== MBI layer fields we read (written by EA_topochecker.py) =====
-MBI_CASE_UUID = "case_uuid"
+from _mbi_common import (  # shared with the other tab (see _mbi_common.py)
+    MBI_CASE_UUID, MBI_EA_NAME, MBI_GEOCODE, MBI_LEVEL, MBI_TYPE, MBI_NUM_BLDG, MBI_BARANGAY,
+    MBI_CITY_MUN, STATUS_FIELD, STATUS_COVERED, STATUS_NOT_COVERED, STATUS_PARTIAL, SLIVER_M2,
+    SLIVER_SHARE, DETECT_GONE, COLOUR_PENDING, COLOUR_COVERED, COLOUR_RELEASED, COLOUR_PARTIAL,
+    LEVEL_COLOURS, LEVEL_NAMES, TEXT_CHOOSE, role_texts, _field_value, _text, _pick_field,
+    _norm_type, _polygonal, _area, _pct, CHECKER_REQUIRED_FIELDS, _NOISY_LOG, infer_mbi_type,
+    LEFT_WIDTH, _Cancelled,
+)
+
 MBI_EA_GEOCODE = "ea_geocode"
-MBI_EA_NAME = "ea_name"
-MBI_GEOCODE = "geocode"
-MBI_LEVEL = "mbi_level"
-MBI_TYPE = "mbi_type"
-MBI_NUM_BLDG = "num_bldg_pts"
-MBI_BARANGAY = "barangay"
-MBI_CITY_MUN = "city_mun"
 
 # Fields we write
 COVERAGE_FIELD = "assigned_ea"   # default; editable in the panel
-STATUS_FIELD = "coverage_status"  # default; editable in the panel
 ROLE_FIELD = "ea_role"
-STATUS_COVERED = "1_Covered"
-STATUS_NOT_COVERED = "2_Not Covered"
-STATUS_PARTIAL = "3_Partially Covered"   # split overlap: part of it has no covering EA yet
 EXPORT_LAYER_NAME = "mbi_ea_coverage"
 ROLE_COVERS = "Covers"
 ROLE_RELEASES = "Releases"
@@ -90,10 +85,6 @@ PARTS_EXPORT_NAME = "mbi_ea_coverage_parts"
 CLIPPED_SUFFIX = "ea_clipped"   # Apply adds '<ppp>_mbi_ea_clipped': the MBIs clipped to each ticked EA
 PART_KEPT = "Kept"
 PART_UNASSIGNED = "Unassigned"
-# MBI area left over after the chosen EAs' parts that still counts as covered (geometry
-# rounding along EA boundaries, not a real leftover): m², or this share of the MBI.
-SLIVER_M2 = 0.5
-SLIVER_SHARE = 0.001
 
 # ===== MBI layers from the Barangay Selector ('ppp_mbi', one row per involved barangay) =====
 # The covering barangay(s) chosen there are read from BGY_COVERAGE_FIELD; the EAs offered for a
@@ -103,7 +94,6 @@ BGY_COVERAGE_FIELD = "assigned_bgy"        # covering barangay geocode(s), comma
 # barangay mode uses the same default status field.
 BGY_MODE_STATUS_FIELD = STATUS_FIELD
 MBI_DETECTION = "detection"
-DETECT_GONE = "No longer detected"
 GAP_SEARCH_M = 5.0      # default: EAs of the covering barangay within this distance of a gap
 NEAREST_FALLBACK = 3    # no EA that close: list this many of the barangay's nearest EAs
 
@@ -132,65 +122,13 @@ EA_NAME_FIELDS = ["name", "ean", "ea_name"]
 # ===== Building point fields =====
 BLDG_GEOCODE_FIELDS = ["ea_geocode", "geocode"]   # auto-picked in this order
 
-# Status colours (table cells; text is forced dark so it stays readable in dark themes)
-# Two families that never look alike: WARM / green = decision status, COOL = MBI level.
-# All soft pastels (easy on the eyes; text stays dark on them).
-COLOUR_PENDING = "#ffe0b2"     # soft peach: still to decide
-COLOUR_COVERED = "#c8e6c9"     # soft green: chosen / covered
-COLOUR_RELEASED = "#eceff1"    # pale grey: gives it up / not extended
-COLOUR_PARTIAL = "#fff3c4"     # soft cream-yellow: partly covered
-# MBI level: cool lavender -> blue -> aqua -> slate (darker = more severe), never a status colour.
-LEVEL_COLOURS = {
-    "1_": "#d9c8ee",   # Inter-Region            lavender
-    "2_": "#d3d6f3",   # Inter-Province          periwinkle
-    "3_": "#cfe3f6",   # Inter-City/Municipality sky blue
-    "4_": "#d3edf0",   # Inter-Barangay          pale aqua
-    "5_": "#e4e8eb",   # Within-Barangay         slate
-}
-LEVEL_NAMES = {"1_": "Inter-Region", "2_": "Inter-Province", "3_": "Inter-City/Mun",
-               "4_": "Inter-Barangay", "5_": "Within-Barangay"}
 
-# Role / Status column: plain words saying what a tick does.
-TEXT_CHOOSE = "☐ Tick the case row above to cover it"
 # Case row (where the tick lives): the barangay is assigned, its EA(s) cover the MBI.
-TEXT_CASE_CHOOSE = "☐ Tick to cover it with the {unit}"
+TEXT_CASE_CHOOSE = "Tick to cover it with the {unit}"
 TEXT_CANDIDATE = "Covers when the case is ticked"
 
 
-def role_texts(mbi_type, unit):
-    """(ticked text, not-chosen text, ticked tooltip, not-chosen tooltip) for one MBI type."""
-    kind = (mbi_type or "").lower()
-    if kind == "gap":
-        return ("✔ Covers — its boundary is extended over the gap",
-                "Not extended — stays as it is",
-                f"\nThis {unit} absorbs the whole gap: its boundary is extended to fill it.",
-                f"\nAnother {unit} absorbs the gap; this one is not changed.")
-    if kind == "overlap":
-        return ("✔ Covers — keeps the overlap",
-                "✖ Gives up the overlap — cut out of it",
-                f"\nThis {unit} keeps the overlapping area.",
-                f"\nAnother {unit} keeps the overlap, so it is cut out of this {unit}.")
-    return ("✔ Covers — takes this area",
-            "✖ Gives up this area",
-            f"\nThis {unit} takes the whole MBI area.",
-            f"\nAnother {unit} takes the MBI area, so this {unit} gives it up.")
-
-
 # ─────────────────── data helpers ───────────────────
-
-def _field_value(feature, field_name):
-    """Safely read a field from a QgsFeature, returning None for NULL / missing."""
-    if not field_name or feature.fields().indexOf(field_name) < 0:
-        return None
-    v = feature[field_name]
-    if v is None or (hasattr(v, "isNull") and v.isNull()):
-        return None
-    return v
-
-
-def _text(feature, field_name):
-    v = _field_value(feature, field_name)
-    return "" if v is None else str(v).strip()
 
 
 def _code_key(value):
@@ -223,67 +161,15 @@ def _bgy_key(value):
     return _code_key(s)
 
 
-def _pick_field(layer, candidates):
-    """Return the first matching field name (case-insensitive) or None."""
-    names = {f.name().lower(): f.name() for f in layer.fields()}
-    for c in candidates:
-        if c.lower() in names:
-            return names[c.lower()]
-    return None
-
-
 def _split_codes(text):
     """'a, b,c' -> ['a', 'b', 'c'] (the coverage field holds every covering EA)."""
     return [c.strip() for c in str(text or "").split(",") if c.strip()]
-
-
-def _norm_type(value):
-    """'1_Gap' / 'gap' -> 'Gap', '2_Overlap' -> 'Overlap', '3_Disputed' -> 'Disputed'."""
-    v = str(value or "").strip()
-    low = v.lower()
-    if "disput" in low:
-        return "Disputed"
-    if "overlap" in low:
-        return "Overlap"
-    if "gap" in low:
-        return "Gap"
-    return v
 
 
 def is_bgy_mbi_layer(layer):
     """True for an MBI layer the Barangay Selector assigned covering barangays to."""
     return layer is not None and layer.fields().indexOf(BGY_COVERAGE_FIELD) >= 0 \
         and layer.fields().indexOf(MBI_CASE_UUID) >= 0
-
-
-def _polygonal(geom):
-    """Polygon part of a geometry (an intersection can add lines / points), or None."""
-    from qgis.core import QgsGeometry, QgsWkbTypes
-    if geom is None or geom.isNull() or geom.isEmpty():
-        return None
-    if geom.type() == QgsWkbTypes.PolygonGeometry:
-        return geom
-    polys = [QgsGeometry(p) for p in geom.asGeometryCollection()
-             if p.type() == QgsWkbTypes.PolygonGeometry and not p.isEmpty()]
-    if not polys:
-        return None
-    return QgsGeometry.unaryUnion(polys) if len(polys) > 1 else polys[0]
-
-
-def _area(geom, da=None):
-    """Area in m² (QgsDistanceArea with an ellipsoid), 0 for no geometry."""
-    if geom is None or geom.isNull() or geom.isEmpty():
-        return 0.0
-    return da.measureArea(geom) if da is not None else geom.area()
-
-
-def _pct(share):
-    """0.4 -> '40%', never rounding a part to a misleading 0% / 100%."""
-    if 0 < share < 0.01:
-        return "<1%"
-    if 0.99 < share < 1:
-        return ">99%"
-    return f"{100 * share:.0f}%"
 
 
 class EACandidate:
@@ -617,13 +503,6 @@ def read_ea_lookup(ea_layers):
 
 TOPOCHECKER_FILE = "EA_topochecker.py"
 RUN_MODES = ["Overlaps and Gaps", "Overlaps Only", "Gaps Only"]
-# Fields the topology checker reads from each EA layer ('geocode' is required: areas
-# without it are left out of the MBI cases).
-CHECKER_REQUIRED_FIELDS = ["geocode"]
-# Child-algorithm chatter the checker's feedback receives; kept out of the log.
-_NOISY_LOG = ("Results:", "Packaging layer", "Using specified destination CRS",
-              "Setting output type", "No spatial index", "Scratch layer queued",
-              "Done setting layer style", "Exporting Overlap Layer")
 
 
 def _scripts_dir():
@@ -646,15 +525,6 @@ def load_topochecker():
     return module
 
 
-def infer_mbi_type(layer_name):
-    name = layer_name.lower()
-    if "overlap" in name and "gap" not in name:
-        return "Overlap"
-    if "gap" in name and "overlap" not in name:
-        return "Gap"
-    return ""
-
-
 # ─────────────────── UI (styled after GEMMA's Geometry Check & Repair) ───────────────────
 
 DIALOG_NAME = "MBIEACoverageDialog"
@@ -662,96 +532,16 @@ DIALOG_TITLE = "MBI Coverage Selector — EA Selector"
 DIALOG_SUBTITLE = ("EA Selector: review every MBI gap / overlap under its covering barangay with "
                    "that barangay's EAs, then choose the EA that covers it.")
 
-BTN_RUN = ""
-BTN_CANCEL = ""
-BTN_EXPORT = ""
-BTN_CLEAR = ""
-GRP_STYLE = ("QGroupBox { font-weight:600; margin-top:6px; } "
-             "QGroupBox::title { subcontrol-origin:margin; left:8px; }")
-LEFT_WIDTH = 315
 
 NO_CASES = ("No MBI cases loaded. Pick the MBI Results layer from the Barangay Selector, tick "
             "the EA layers on the left, then click Load MBI Cases.")
 
-TREE_COLS = ["MBI Case / EA Geocode", "MBI Level", "Barangay", "EA Name", "Bldg Pts", "Role / Status"]
+TREE_COLS = ["MBI Case / EA Geocode", "MBI Level", "Barangay", "EA Name", "Bldg Pts", "Role / Status"]   # COL_ROLE is hidden
 COL_ID, COL_LEVEL, COL_BGY, COL_NAME, COL_BLDG, COL_ROLE = range(6)
+CHECK_COL = COL_BGY   # the tick box sits in the Barangay cell; COL_ROLE is hidden (status text / tooltip)
+TOP_ROW_KEEP = (COL_LEVEL,)   # case-row cells with their own colour
 
-# Light / dark palettes (same values as GEMMA's Check and Update dialog)
-THEMES = {
-    False: {
-        "title": "#2C3E50", "sub": "#7F8C8D", "line": "#BDC3C7", "hint": "#455a64",
-        "summary": "#37474f",
-        "log": ("background: #FFFFFF; color: #1F2937; font-family: Consolas, monospace; "
-                "font-size: 11px; border: 1px solid #BDC3C7;"),
-        "list": """
-            QListWidget { border: 1px solid #b0bec5; outline: 0; }
-            QListWidget::item { padding: 3px 4px; }
-            QListWidget::indicator:checked { background-color: #1565c0; border: 1px solid #1565c0; }
-        """,
-        "tree": "",
-        "tabs": """
-            QTabBar::tab {
-                font-weight: bold; font-size: 12px; min-width: 180px; padding: 10px 24px;
-                margin-right: 2px; background-color: #EAEDED; color: #2C3E50;
-                border-top-left-radius: 4px; border-top-right-radius: 4px;
-            }
-            QTabBar::tab:selected { background-color: #FFFFFF; color: #2980B9;
-                                    border-bottom: 3px solid #3498DB; }
-            QTabBar::tab:hover:!selected { background-color: #D5D8DC; }
-            QTabWidget::pane { border: 1px solid #BDC3C7; }
-        """,
-        "help": ("QTextBrowser { background-color: #ffffff; color: #1f2937; font-size: 12px;"
-                 " border: 1px solid #d1d5db; border-radius: 4px; padding: 8px; }"),
-    },
-    True: {
-        "title": "#ECEFF1", "sub": "#B0BEC5", "line": "#455A64", "hint": "#B0BEC5",
-        "summary": "#ECEFF1",
-        "log": ("background: #1E2327; color: #ECEFF1; font-family: Consolas, monospace; "
-                "font-size: 11px; border: 1px solid #37474F;"),
-        "list": """
-            QListWidget { border: 1px solid #455A64; border-radius: 4px;
-                          background-color: #263238; color: #ECEFF1; }
-            QListWidget::item { padding: 3px 4px; color: #ECEFF1; }
-            QListWidget::item:hover { background-color: #37474F; }
-            QListWidget::indicator:checked { background-color: #1976D2; border: 1px solid #1976D2; }
-        """,
-        "tree": """
-            QTreeWidget { background-color: #263238; alternate-background-color: #1E2327;
-                          color: #ECEFF1; selection-background-color: #1976D2;
-                          selection-color: white; }
-            QHeaderView::section { background-color: #37474F; color: #ECEFF1;
-                                   border: 1px solid #455A64; padding: 4px; }
-        """,
-        "tabs": """
-            QTabBar::tab {
-                font-weight: bold; font-size: 12px; min-width: 180px; padding: 10px 24px;
-                margin-right: 2px; background-color: #263238; color: #B0BEC5;
-                border-top-left-radius: 4px; border-top-right-radius: 4px;
-            }
-            QTabBar::tab:selected { background-color: #37474F; color: #4FC3F7;
-                                    border-bottom: 3px solid #29B6F6; }
-            QTabBar::tab:hover:!selected { background-color: #324148; color: #ECEFF1; }
-            QTabWidget::pane { border: 1px solid #455A64; }
-        """,
-        "help": ("QTextBrowser { background-color: #263238; color: #ECEFF1; font-size: 12px;"
-                 " border: 1px solid #455A64; border-radius: 4px; padding: 8px; }"),
-    },
-}
-# Run EA MBI Check box (amber, optional) and Load MBI Cases button (green): set apart so users who
-# already have an MBI Results layer skip the run step.
-RUN_COLOURS = {
-    False: {"bg": "#FFF3E0", "border": "#FB8C00", "title": "#E65100", "btn": "#FFB74D", "btn_text": "#3E2723",
-            "btn_hover": "#FFA726", "btn_off": "#FFE0B2", "load_off": "#DCEDC8", "off_text": "#8D6E63",
-            "load": "#A5D6A7", "load_text": "#1B5E20", "load_border": "#43A047", "load_hover": "#81C784"},
-    True: {"bg": "#3E2F1C", "border": "#FB8C00", "title": "#FFB74D", "btn": "#EF6C00", "btn_text": "#FFFFFF",
-           "btn_hover": "#F57C00", "btn_off": "#5D4A2E", "load_off": "#2F4A31", "off_text": "#A1887F",
-           "load": "#2E7D32", "load_text": "#FFFFFF", "load_border": "#66BB6A", "load_hover": "#388E3C"},
-}
 # Help HTML colour swaps for dark mode
-
-
-class _Cancelled(Exception):
-    pass
 
 
 def make_panel_class():
@@ -777,21 +567,40 @@ def make_panel_class():
     ROLE_UUID = Qt.UserRole
     ROLE_EA = Qt.UserRole + 1
     ROLE_ORDER = Qt.UserRole + 2
+    ROLE_BASE = Qt.UserRole + 3   # a row's own background (e.g. newly detected)
+    ROLE_FG = Qt.UserRole + 4     # a marked COL_ID text colour (e.g. not found)
+    ROLE_TIP = Qt.UserRole + 5    # the Barangay cell's own tooltip
+    ROLE_LABEL = Qt.UserRole + 6  # a case row's label before anything was ticked
     DARK_TEXT = QBrush(QColor("#212121"))
+    ROW_EXTRA_HEIGHT = 8   # px added to each tree row by RowSpacingDelegate
 
     def field_names(layer):
         return {f.name().lower() for f in layer.fields()}
 
     def group(title=""):
+        """A titled card (styled by the window's stylesheet)."""
         box = QtWidgets.QGroupBox(title)
-        box.setStyleSheet(GRP_STYLE)
-        return box, QtWidgets.QVBoxLayout(box)
+        lay = QtWidgets.QVBoxLayout(box)
+        lay.setContentsMargins(12, 8, 12, 12)
+        lay.setSpacing(8)
+        return box, lay
 
-    def button(text, height=32, style=BTN_RUN):
+    def button(text, height=32, role=None, icon=None):
+        """role: 'primary' (green, one per area), 'danger', or None (secondary). The window's
+        prepare() re-applies the height scaled to the QGIS font size (property 'h')."""
         b = QtWidgets.QPushButton(text)
         b.setFixedHeight(height)
-        b.setStyleSheet(style)
+        b.setProperty("h", height)
+        if role:
+            b.setProperty("role", role)
+        if icon:
+            b.setProperty("lucide", icon)   # Lucide icon, coloured by the window's theme
         return b
+
+    def repolish(widget):
+        """Re-read the stylesheet after a style property (kind / tone) changes."""
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
 
     def layer_combo(filters):
         combo = QgsMapLayerComboBox()
@@ -809,6 +618,15 @@ def make_panel_class():
         else:
             item.setData(column, Qt.BackgroundRole, None)
             item.setData(column, Qt.ForegroundRole, None)
+
+    class RowSpacingDelegate(QtWidgets.QStyledItemDelegate):
+        """Adds vertical breathing room to every tree row. Done here rather than with a
+        '::item { padding }' style rule, which makes Qt ignore the per-row status colours."""
+
+        def sizeHint(self, option, index):
+            size = super().sizeHint(option, index)
+            size.setHeight(size.height() + ROW_EXTRA_HEIGHT)
+            return size
 
     class LayerCheckDelegate(QtWidgets.QStyledItemDelegate):
         """Clicking anywhere on a layer row toggles its checkbox (GEMMA's input-list behaviour)."""
@@ -929,8 +747,8 @@ def make_panel_class():
         def _build_main_tab(self):
             tab = QtWidgets.QWidget()
             root = QtWidgets.QHBoxLayout(tab)
-            root.setContentsMargins(6, 6, 6, 6)
-            root.setSpacing(8)
+            root.setContentsMargins(8, 8, 8, 8)
+            root.setSpacing(12)
 
             # ── LEFT: inputs and load controls ──
             left = QtWidgets.QWidget()
@@ -978,9 +796,9 @@ def make_panel_class():
 
             box, lay = group("EA Layers")
             sel_row = QtWidgets.QHBoxLayout()
-            self.btn_all = button("Select All", 24)
+            self.btn_all = button("Select All", 28)
             self.btn_all.clicked.connect(lambda: self._check_all(True))
-            self.btn_none = button("Clear", 24)
+            self.btn_none = button("Clear", 28)
             self.btn_none.clicked.connect(lambda: self._check_all(False))
             sel_row.addWidget(self.btn_all)
             sel_row.addWidget(self.btn_none)
@@ -1029,7 +847,7 @@ def make_panel_class():
             self.mode_combo.addItems(RUN_MODES)
             self.mode_combo.setToolTip("Which discrepancies the EA MBI Checker looks for.")
             lay.addWidget(self.mode_combo)
-            self.run_btn = button("Run Check && Load Cases")
+            self.run_btn = button("Run Check && Load Cases", role="primary")
             self.run_btn.setToolTip(
                 "Run the EA MBI Checker on the ticked EA layers (and Building Points),\n"
                 "add the resulting MBI Results layer and list its cases in the viewer.")
@@ -1043,16 +861,16 @@ def make_panel_class():
             # the cases are only loaded. (Kept hidden so the old run path stays intact.)
             box.setVisible(False)
 
-            self.load_btn = button("Load MBI Cases")
+            self.load_btn = button("Load MBI Cases", role="primary", icon="play")
             self.load_btn.setToolTip("Read the MBI Results layer picked above (the ppp_mbi layer of the\n"
                                      "Barangay Selector) and list each case with its candidate EAs.")
             self.load_btn.setObjectName("loadBtn")
             self.load_btn.clicked.connect(lambda: self.load_cases())
             ll.addWidget(self.load_btn)
             r1 = QtWidgets.QHBoxLayout()
-            self.cancel_btn = button("Cancel", 32, BTN_CANCEL)
+            self.cancel_btn = button("Cancel", role="danger", icon="x")
             self.cancel_btn.clicked.connect(self.request_cancel)
-            self.clear_btn = button("Clear", 32, BTN_CLEAR)
+            self.clear_btn = button("Clear")
             self.clear_btn.setToolTip("Clear the case viewer and the log.")
             self.clear_btn.clicked.connect(self.clear_all)
             r1.addWidget(self.cancel_btn)
@@ -1061,7 +879,8 @@ def make_panel_class():
             self.progress = QtWidgets.QProgressBar()
             self.progress.setRange(0, 100)
             self.progress.setValue(0)
-            self.progress.setFixedHeight(18)
+            self.progress.setTextVisible(False)
+            self.progress.setFixedHeight(4)
             ll.addWidget(self.progress)
 
             # ── RIGHT: case viewer, coverage panel, log ──
@@ -1107,7 +926,7 @@ def make_panel_class():
                             "Case row: buildings inside the gap / overlap (num_bldg_pts, or a live\n"
                             "count when Building Points is set).\n"
                             "EA row: of those, the buildings whose geocode belongs to that EA.")
-            head.setToolTip(COL_ROLE,
+            head.setToolTip(CHECK_COL,
                             "Tick the case row: the assigned barangay's EA(s) below cover the MBI.\n"
                             "Overlap shared across several EAs: every EA below covers it and keeps\n"
                             "only its own part (the MBI clipped to that EA).\n"
@@ -1115,12 +934,19 @@ def make_panel_class():
             self.tree.setAlternatingRowColors(True)
             self.tree.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
             self.tree.setUniformRowHeights(True)
-            # Full screen: the Barangay column takes the spare width, so Role / Status keeps
-            # its size instead of stretching across the window.
+            self.tree.setIndentation(18)
+            self.tree.setItemDelegate(RowSpacingDelegate(self.tree))
+            # The tick box sits in the Barangay cell (CHECK_COL) and a ticked row turns green;
+            # COL_ROLE (status text) is hidden, its tooltip shows on the Barangay cell. The last
+            # on-screen column takes the spare width. Only the display order changes.
             head_view = self.tree.header()
-            head_view.setStretchLastSection(False)
-            head_view.setSectionResizeMode(COL_BGY, QtWidgets.QHeaderView.Stretch)
-            head_view.setMinimumSectionSize(40)
+            head_view.setStretchLastSection(True)
+            head_view.setSectionResizeMode(QtWidgets.QHeaderView.Interactive)
+            head_view.setMinimumSectionSize(60)
+            for target, logical in enumerate((COL_ID, COL_LEVEL, COL_BLDG, COL_BGY, COL_NAME, COL_ROLE)):
+                head_view.moveSection(head_view.visualIndex(logical), target)
+            self.tree.setColumnHidden(COL_ROLE, True)
+            self.tree.setHorizontalScrollMode(QtWidgets.QAbstractItemView.ScrollPerPixel)
             self.tree.setSortingEnabled(True)
             self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
             self.tree.customContextMenuRequested.connect(self.show_context_menu)
@@ -1137,34 +963,35 @@ def make_panel_class():
                 swatch.format(COLOUR_PARTIAL, "Partly covered"),
                 swatch.format(COLOUR_COVERED, "✔ Covers"),
                 swatch.format(COLOUR_RELEASED, "Gives up / not extended"),
-            ]) + " &nbsp;&nbsp;·&nbsp; Double-click: zoom · Right-click: more<br>" + level_line)
+            ]) + " &nbsp;&nbsp;·&nbsp; Double-click: zoom · Right-click: more<br>" + level_line
+                + "<br><b>How to:</b> tick the box in the case row's Barangay cell to cover it with the EA(s) listed below it; right-click an EA row to pick one EA yourself.")
             self.legend.setWordWrap(True)
             rl.addWidget(self.legend)
 
             # Coverage panel sits below the viewer: Load -> Review & tick -> Apply.
-            self.apply_group, gf = group("")
-            gf.setContentsMargins(10, 24, 10, 10)
-            gf.setSpacing(7)
-            orow = QtWidgets.QHBoxLayout()
-            orow.addWidget(QtWidgets.QLabel("Coverage field:"))
+            # Untitled, so a plain card (a group box would open with an empty title band).
+            self.apply_group = QtWidgets.QFrame()
+            self.apply_group.setObjectName("card")
+            gf = QtWidgets.QVBoxLayout(self.apply_group)
+            gf.setContentsMargins(12, 12, 12, 12)
+            gf.setSpacing(8)
+            # Coverage and status field names are fixed (assigned_ea, and the status field that
+            # barangay mode switches automatically), so they are not shown. The widgets are kept
+            # hidden so field validation and the barangay-mode swap stay unchanged.
             self.field_edit = QtWidgets.QLineEdit(COVERAGE_FIELD)
+            self.field_edit.setVisible(False)
             self.field_edit.setMaximumWidth(140)
             self.field_edit.textChanged.connect(self.validate_inputs)
             self.field_edit.setToolTip("Field that receives the code(s) of the covering EA(s),\n"
                                        "comma-separated when an overlap is shared out.")
-            orow.addWidget(self.field_edit)
-            orow.addSpacing(10)
-            orow.addWidget(QtWidgets.QLabel("Status field:"))
             self.status_edit = QtWidgets.QLineEdit(STATUS_FIELD)
+            self.status_edit.setVisible(False)
             self.status_edit.setMaximumWidth(140)
             self.status_edit.setToolTip(f"Field that receives the case status: '{STATUS_COVERED}' "
                                         f"(fully covered), '{STATUS_PARTIAL}' (part of a shared\n"
                                         f"overlap has no covering EA yet) or '{STATUS_NOT_COVERED}' "
                                         "(still pending).")
             self.status_edit.textChanged.connect(self.validate_inputs)
-            orow.addWidget(self.status_edit)
-            orow.addStretch(1)
-            gf.addLayout(orow)
             erow = QtWidgets.QHBoxLayout()
             erow.addWidget(QtWidgets.QLabel("Export folder:"))
             self.folder_widget = QgsFileWidget()
@@ -1176,10 +1003,10 @@ def make_panel_class():
             self.folder_hint = self._hint()
             gf.addWidget(self.folder_hint)
             arow = QtWidgets.QHBoxLayout()
-            self.reset_btn = button("Reset Choices", 32, BTN_CANCEL)
+            self.reset_btn = button("Reset Choices", icon="rotate-ccw")
             self.reset_btn.setToolTip("Clear every case tick in the viewer (nothing is written).")
             self.reset_btn.clicked.connect(self.reset_choices)
-            self.apply_btn = button("Apply Coverage", 32, BTN_EXPORT)
+            self.apply_btn = button("Apply Coverage", role="primary", icon="check")
             self.apply_btn.setToolTip(
                 f"Writes the covering EA(s) ('{COVERAGE_FIELD}'), each row's role ('{ROLE_FIELD}') and\n"
                 f"the case status ('{STATUS_FIELD}') into the MBI layer, and adds 'ppp_mbi_ea_clipped'\n"
@@ -1187,7 +1014,7 @@ def make_panel_class():
                 "Changes are left UNSAVED (the layer enters edit mode) — use QGIS's\n"
                 "Save Edits to keep them, or Cancel Edits to discard and revert.")
             self.apply_btn.clicked.connect(self.apply_coverage)
-            self.export_btn = button("Export GPKG + CSV", 32, BTN_EXPORT)
+            self.export_btn = button("Export GPKG + CSV", icon="download")
             self.export_btn.setToolTip(
                 "Write the processed MBI layer (with the coverage fields) and the coverage parts\n"
                 "to a GeoPackage, plus a CSV of every case / EA decision, into the Export folder.\n"
@@ -1195,12 +1022,15 @@ def make_panel_class():
             self.export_btn.clicked.connect(self.export_results)
             arow.addWidget(self.reset_btn, 1)
             arow.addWidget(self.apply_btn, 2)
-            arow.addWidget(self.export_btn, 2)
+            self.export_btn.setMinimumWidth(170)
+            erow.addWidget(self.export_btn)   # beside the Export folder it writes to
             gf.addLayout(arow)
             self.apply_group.setEnabled(False)
             rl.addWidget(self.apply_group)
 
-            rl.addWidget(QtWidgets.QLabel("Log"))
+            log_label = QtWidgets.QLabel("Log")
+            log_label.setProperty("kind", "caption")
+            rl.addWidget(log_label)
             self.log_box = QtWidgets.QPlainTextEdit()
             self.log_box.setReadOnly(True)
             self.log_box.setFixedHeight(150)
@@ -1226,7 +1056,8 @@ def make_panel_class():
         def _on_bgy_mode(self, on):
             """Show the barangay-mode options and swap the default status field, so the
             Barangay Selector's own 'coverage_status' is never overwritten."""
-            self.bgy_opts.setVisible(on)
+            # The gap search distance is fixed at GAP_SEARCH_M: its row stays hidden.
+            self.bgy_opts.setVisible(False)
             self.bgy_mode_hint.setVisible(on)
             status = self.status_edit.text().strip()
             if on and status == STATUS_FIELD:
@@ -1246,6 +1077,7 @@ def make_panel_class():
         def _hint(self, text=""):
             lab = QtWidgets.QLabel(text)
             lab.setWordWrap(True)
+            lab.setProperty("kind", "hint")
             lab.setProperty("hintKind", "info")
             return lab
 
@@ -1253,10 +1085,9 @@ def make_panel_class():
             """kind: 'error' (red), 'ok' (green) or 'info' (theme hint grey)."""
             label.setText(text)
             label.setProperty("hintKind", kind)
-            colour = {"error": "#e57373" if self.is_dark else "#c62828",
-                      "ok": "#81c784" if self.is_dark else "#2e7d32"}.get(
-                kind, THEMES[self.is_dark]["hint"])
-            label.setStyleSheet(f"color:{colour}; font-size:11px;")
+            label.setProperty("kind", "hint")
+            label.setProperty("tone", {"error": "error", "ok": "success"}.get(kind, ""))
+            repolish(label)
 
         def _fill_show_combo(self, levels=(), types=()):
             current = self.show_combo.currentData()
@@ -1282,28 +1113,14 @@ def make_panel_class():
 
         # ──────────────── theme ────────────────
         def apply_theme(self):
-            t = THEMES[self.is_dark]
-            self.summary.setStyleSheet(f"font-size:13px; font-weight:600; color:{t['summary']};")
-            self.log_box.setStyleSheet(t["log"])
-            self.ea_list.setStyleSheet(t["list"])
-            self.tree.setStyleSheet(t["tree"])
-            self.legend.setStyleSheet(f"font-size:11px; color:{t['hint']}; padding:2px 0;")
-            rc = RUN_COLOURS[self.is_dark]
-            self.run_box.setStyleSheet(
-                GRP_STYLE + f" QGroupBox#runBox {{ background-color:{rc['bg']}; border:1px solid {rc['border']};"
-                f" border-radius:4px; margin-top:8px; padding-top:6px; }}"
-                f" QGroupBox#runBox::title {{ color:{rc['title']}; }}")
-            self.run_note.setStyleSheet(f"color:{rc['title']}; font-size:11px; font-style:italic;")
-            self.run_btn.setStyleSheet(
-                f"QPushButton#runBtn {{ background-color:{rc['btn']}; color:{rc['btn_text']}; font-weight:600;"
-                f" border:1px solid {rc['border']}; border-radius:3px; }}"
-                f" QPushButton#runBtn:hover {{ background-color:{rc['btn_hover']}; }}"
-                f" QPushButton#runBtn:disabled {{ background-color:{rc['btn_off']}; color:{rc['off_text']}; }}")
-            self.load_btn.setStyleSheet(
-                f"QPushButton#loadBtn {{ background-color:{rc['load']}; color:{rc['load_text']}; font-weight:600;"
-                f" border:1px solid {rc['load_border']}; border-radius:3px; }}"
-                f" QPushButton#loadBtn:hover {{ background-color:{rc['load_hover']}; }}"
-                f" QPushButton#loadBtn:disabled {{ background-color:{rc['load_off']}; color:{rc['off_text']}; }}")
+            """Mark widgets for the window's stylesheet (ui_kit + the tool's extra rules)."""
+            self.summary.setProperty("kind", "subtitle")
+            self.legend.setProperty("kind", "muted")
+            self.run_note.setProperty("kind", "hint")
+            self.log_box.setObjectName("log")
+            self.progress.setProperty("tone", "accent")
+            for w in (self.summary, self.legend, self.run_note, self.log_box, self.progress):
+                repolish(w)
             for lab in (self.mbi_hint, self.ea_hint, self.bldg_hint, self.folder_hint,
                         self.layer_count_label, self.run_hint, self.bgy_mode_hint):
                 self.set_hint(lab, lab.text(), lab.property("hintKind") or "info")
@@ -2299,7 +2116,7 @@ def make_panel_class():
                     flags |= Qt.ItemIsUserCheckable
                 top.setFlags(flags)
                 if case.candidates:
-                    top.setCheckState(COL_ROLE, Qt.Unchecked)
+                    top.setCheckState(CHECK_COL, Qt.Unchecked)
 
                 for c_order, cand in enumerate(case.candidates.values()):
                     child = TreeItem(top)
@@ -2310,14 +2127,15 @@ def make_panel_class():
                     place = ", ".join(p for p in (cand.barangay, cand.city_mun) if p)
                     if cand.dist is not None and cand.dist > 0.05:
                         place = f"{cand.dist:,.1f} m away" + (f" · {place}" if place else "")
-                        child.setToolTip(COL_BGY, f"{cand.code} does not touch this MBI: it is "
-                                                  f"{cand.dist:,.1f} m from it.")
+                        child.setData(COL_ID, ROLE_TIP, f"{cand.code} does not touch this MBI: it is "
+                                                        f"{cand.dist:,.1f} m from it.")
                     elif cand.dist is not None and cand.part is None:
-                        child.setToolTip(COL_BGY, f"{cand.code} borders this MBI.")
+                        child.setData(COL_ID, ROLE_TIP, f"{cand.code} borders this MBI.")
                     child.setText(COL_BGY, place)
                     child.setText(COL_NAME, cand.name)
                     if self.ea_lookup and cand.code not in self.ea_lookup:
                         child.setToolTip(COL_ID, "Not found in the selected EA layers")
+                        child.setData(COL_ID, ROLE_FG, "#c62828")
                         child.setForeground(COL_ID, QBrush(QColor("#c62828")))
                     if cand.bldg is not None:
                         child.setData(COL_BLDG, Qt.DisplayRole, cand.bldg)
@@ -2334,7 +2152,7 @@ def make_panel_class():
             self.tree.expandAll()
             for col in range(len(TREE_COLS)):
                 self.tree.resizeColumnToContents(col)
-            self.tree.setColumnWidth(COL_BGY, min(self.tree.columnWidth(COL_BGY), 220))
+            self.tree.setColumnWidth(COL_BGY, max(140, min(self.tree.columnWidth(COL_BGY), 220)))
             self._painting = False
             self._fill_show_combo({c.level for c in self.cases.values() if c.level},
                                   {c.mbi_type for c in self.cases.values() if c.mbi_type})
@@ -2351,6 +2169,33 @@ def make_panel_class():
             if len(cands) > 2 and not long:
                 return f"{len(cands)} EAs"
             return ", ".join(c.label if long else c.code for c in cands)
+
+        def _paint_status(self, item, colour, whole):
+            """Colour a row by its status. whole=True: the whole row (a ticked / given-up row);
+            otherwise only the tick-box cell (CHECK_COL). Other cells go back to the row's base
+            colour (ROLE_BASE, e.g. newly detected), keeping a marked text colour (ROLE_FG)."""
+            base = item.data(COL_ID, ROLE_BASE)
+            keep_fg = item.data(COL_ID, ROLE_FG)
+            skip = TOP_ROW_KEEP if item.parent() is None else ()
+            for col in range(len(TREE_COLS)):
+                if col == COL_ROLE or col in skip:
+                    continue
+                bg = colour if (whole or col == CHECK_COL) and colour else base
+                if bg:
+                    item.setBackground(col, QBrush(QColor(bg)))
+                    item.setForeground(col, DARK_TEXT)
+                else:
+                    item.setData(col, Qt.BackgroundRole, None)
+                    item.setData(col, Qt.ForegroundRole, None)
+                if col == COL_ID and keep_fg:
+                    item.setForeground(col, QBrush(QColor(keep_fg)))
+
+        def _sync_tips(self, top):
+            """The status tooltip (kept on the hidden COL_ROLE) shows on the tick-box cell,
+            after the cell's own note (ROLE_TIP)."""
+            for it in [top] + [top.child(i) for i in range(top.childCount())]:
+                own = it.data(COL_ID, ROLE_TIP) or ""
+                it.setToolTip(CHECK_COL, "\n\n".join(t for t in (own, it.toolTip(COL_ROLE)) if t))
 
         def paint_case(self, case):
             top = self.case_items.get(case.key)
@@ -2382,45 +2227,45 @@ def make_panel_class():
                         text = on_text
                         tip += on_tip
                     child.setText(COL_ROLE, text)
-                    paint(child, COL_ROLE, COLOUR_COVERED)
+                    self._paint_status(child, COLOUR_COVERED, True)
                 elif case.assigned and cand.released >= 0.995:
                     child.setText(COL_ROLE, off_text)
                     tip += off_tip
-                    paint(child, COL_ROLE, COLOUR_RELEASED)
+                    self._paint_status(child, COLOUR_RELEASED, True)
                 elif case.assigned and cand.released > 0.005:
                     child.setText(COL_ROLE, f"Gives up {_pct(cand.released)} of its part")
                     tip += (f"\n{_pct(cand.released)} of its part is kept by another covering EA "
                             "of this case.")
-                    paint(child, COL_ROLE, None)
+                    self._paint_status(child, None, True)
                 else:
                     child.setText(COL_ROLE, TEXT_CANDIDATE if case.assigned
                                   else TEXT_CHOOSE.format(unit="EA"))
                     tip += (f"\nTick the case row above to cover the "
                             f"{(case.mbi_type or 'MBI').lower()} with this EA."
                             "\nTo make this EA the only covering EA, right-click this row.")
-                    paint(child, COL_ROLE, None)
+                    self._paint_status(child, None, True)
                 child.setToolTip(COL_ROLE, tip.strip())
             status = case.status
             if top.flags() & Qt.ItemIsUserCheckable:
-                top.setCheckState(COL_ROLE, Qt.Checked if case.assigned else Qt.Unchecked)
+                top.setCheckState(CHECK_COL, Qt.Checked if case.assigned else Qt.Unchecked)
             if status == "covered":
                 top.setText(COL_ROLE, f"✔ Done — covered by {self._covered_by(case)}")
                 top.setToolTip(COL_ROLE, f"Covered by {self._covered_by(case, True)}.\n"
                                          "Untick this box to undo, or right-click an EA row to\n"
                                          "change which EA covers it.")
-                paint(top, COL_ROLE, COLOUR_COVERED)
+                self._paint_status(top, COLOUR_COVERED, True)
             elif status == "partial":
                 top.setText(COL_ROLE, f"Partly covered ({_pct(case.covered)})")
                 top.setToolTip(COL_ROLE, f"{_pct(case.covered)} of the MBI is kept by "
                                          f"{self._covered_by(case, True)}.\n"
                                          f"{self._area_text(case.area * (1 - case.covered))} has no "
                                          "covering EA yet — right-click an EA row to add it.")
-                paint(top, COL_ROLE, COLOUR_PARTIAL)
+                self._paint_status(top, COLOUR_PARTIAL, True)
             elif not case.candidates:
                 top.setText(COL_ROLE, "Pending — no EA found to choose")
                 top.setToolTip(COL_ROLE, "No EA of the covering barangay was found in the ticked EA "
                                          "layers.\nTick its EA layer, then Load again.")
-                paint(top, COL_ROLE, COLOUR_PENDING)
+                self._paint_status(top, COLOUR_PENDING, False)
             else:
                 top.setText(COL_ROLE, TEXT_CASE_CHOOSE.format(
                     unit=f"EA{'s' if len(case.candidates) != 1 else ''} below"))
@@ -2431,16 +2276,26 @@ def make_panel_class():
                                   "MBI is used.\nRight-click an EA row to pick another.")
                                + (f"\nOnly EAs of {case.bgy_label} (the covering barangay) are listed."
                                   if self.bgy_mode else ""))
-                paint(top, COL_ROLE, COLOUR_PENDING)
+                self._paint_status(top, COLOUR_PENDING, False)
+            # Once ticked, the case row names the chosen unit(s) instead of the involved ones.
+            if top.data(COL_ID, ROLE_LABEL) is None:
+                top.setData(COL_ID, ROLE_LABEL, top.text(COL_NAME))
+            chosen = [case.candidates[c].label for c in case.assigned if c in case.candidates]
+            if chosen:
+                prefix = "\u2714 " if status == "covered" else "Partly: "
+                top.setText(COL_NAME, prefix + ", ".join(chosen))
+            else:
+                top.setText(COL_NAME, top.data(COL_ID, ROLE_LABEL))
+            self._sync_tips(top)
             self._painting = was_painting
 
         def on_item_changed(self, item, column):
-            if self._painting or column != COL_ROLE or item.parent() is not None:
+            if self._painting or column != CHECK_COL or item.parent() is not None:
                 return
             case = self.cases.get(item.data(COL_ID, ROLE_UUID))
             if case is None:
                 return
-            self.toggle_case(case, item.checkState(COL_ROLE) == Qt.Checked)
+            self.toggle_case(case, item.checkState(CHECK_COL) == Qt.Checked)
 
         def case_codes(self, case):
             """The EA(s) that cover a case when its box is ticked. A shared overlap goes to
@@ -3003,6 +2858,7 @@ def make_panel_class():
             self.set_busy(True)
             self.log("-" * 50)
             self.log(f"Applying coverage to '{layer.name()}'…")
+            cmd_open = False
             try:
                 if not layer.isEditable() and not layer.startEditing():
                     raise RuntimeError(f"Cannot edit '{layer.name()}'")
@@ -3016,6 +2872,7 @@ def make_panel_class():
                 s_idx = layer.fields().indexOf(status_field)
 
                 layer.beginEditCommand(f"MBI EA coverage for {len(self.cases)} case(s)")
+                cmd_open = True
                 rows = 0
                 cases = list(self.cases.values())
                 if self.bgy_mode:
@@ -3036,6 +2893,7 @@ def make_panel_class():
                         self.progress.setValue(int(100 * i / max(len(cases), 1)))
                         QtWidgets.QApplication.processEvents()
                 layer.endEditCommand()
+                cmd_open = False
                 for case in cases:
                     case.saved = list(case.assigned)
                 layer.triggerRepaint()
@@ -3054,7 +2912,7 @@ def make_panel_class():
                 self.progress.setValue(100)
                 return True
             except Exception as e:
-                if layer.isEditable():
+                if cmd_open and layer.isEditable():
                     layer.destroyEditCommand()
                 self.log(traceback.format_exc().rstrip())
                 self.log(f"Apply FAILED: {e}")
