@@ -16,7 +16,7 @@ EA_TYPE_CHOICES = ["All EA Types", "Retained Only", "Delineated / Split Only", "
 FLAG_CHOICES = [
     "All Records", "Any Flag / Issue",
     "FLAG-01: Duplicate New EA", "FLAG-02: Delin/Merg without Remarks", "FLAG-03: Source Year Mismatch",
-    "FLAG-04: Null EA Count", "FLAG-05: Duplicate Geocode",
+    "FLAG-04: Null EA Count", "FLAG-05: Duplicate Geocode", "FLAG-06: EARF vs GeoPackage",
 ]
 
 # Plain-words status shown in the list (the stored value stays the match_status code).

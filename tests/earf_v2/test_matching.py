@@ -93,13 +93,60 @@ class MatchSources(unittest.TestCase):
         self.assertEqual((issues.get("inv_new_ean"), issues.get("dup_new_ean")), ([], []))
 
     def test_prelim_code_is_the_pso_new_code(self):
-        # Prelim EA Code = the PSO's new EA code: the EARF's first, else the GPKG's new_ean; never code 1004.
+        # Prelim EA Code = the PSO's new EA code: the GPKG feature's first, else the EARF's; never code 1004.
         self.db.earf[0]["new_enumeration_area_code"] = "005001"
-        self.db.gpkg[0].update({"new_ean": "007001", "code": "1004"})
+        self.db.gpkg[0].update({"new_ean": "007001", "code": "1004", "hh_count": "130"})
         self.db.gpkg[1].update({"new_ean": "006001", "code": "1004"})
         rows = self.rows()
-        self.assertEqual(rows["08603001001000"]["new_enumeration_area_code"], "005001")  # EARF wins
+        r = rows["08603001001000"]
+        self.assertEqual(r["new_enumeration_area_code"], "007001")  # GPKG wins, the EARF is flagged
+        self.assertIn("FLAG-06", r["validation_flags"])
+        self.assertIn("New EA Code EARF 005001 vs GPKG 007001; HH EARF 124 vs GPKG 130", r["flag_notes"])
         self.assertEqual(rows["08603001002000"]["new_enumeration_area_code"], "006001")  # GPKG only
+        self.assertNotIn("FLAG-06", rows["08603001002000"]["validation_flags"])
+        self.db.gpkg[0]["new_ean"] = ""
+        self.assertEqual(self.rows()["08603001001000"]["new_enumeration_area_code"], "005001")  # no GPKG code
+
+    def test_split_pieces_follow_the_gpkg(self):
+        # Atok: the EARF was not made from the GPKG. Each GPKG piece stays one row, with its own code.
+        self.db.popcen[1]["no_of_households"] = "300"
+        self.db.earf = [{"geocode": "08603001001000", "new_enumeration_area_code": c, "household_count": h}
+                        for c, h in (("001000", "100"), ("006001", "150"))]
+        self.db.gpkg = [{"geocode": "08603001001000", "ean": "001000", "new_ean": c, "map_uuid": c, "hh_count": h}
+                        for c, h in (("007001", "160"), ("001000", "100"))]
+        self.assertEqual(match_sources(self.db, step=lambda m: None), 2)
+        first, second = self.db.matched
+        self.assertEqual((first["new_enumeration_area_code"], second["new_enumeration_area_code"]), ("001000", "007001"))
+        self.assertEqual((first["match_status"], second["match_status"]), ("MATCHED_ALL", "UNMATCHED_GPKG_EARF"))  # the daughter has no POPCEN
+        self.assertEqual((first["household_diff"], second["household_diff"]), ("-40", ""))  # 100 + 160 - 300
+        self.assertEqual(first["validation_flags"], "")  # split pieces are not duplicate geocodes
+        self.assertEqual(second["validation_flags"], "FLAG-06")
+        self.assertIn("New EA Code EARF 006001 vs GPKG 007001; HH EARF 150 vs GPKG 160", second["flag_notes"])
+
+    def test_real_duplicate_geocode_still_flagged(self):
+        self.db.earf = []
+        self.db.gpkg = [{"geocode": "08603001002000", "ean": "002000", "new_ean": "002000", "map_uuid": u}
+                        for u in "xy"]
+        match_sources(self.db, step=lambda m: None)
+        dup = [r for r in self.db.matched if r["geocode"] == "08603001002000"]
+        self.assertEqual([("FLAG-05" in r["validation_flags"]) for r in dup], [True, True])
+
+    def test_daughters_follow_their_mother(self):
+        # Atok, Cattubo: EA 002000 -> 002000 + 005002, EA 003000 -> 003000 + 004003 (user decision 2026-12-11)
+        from _earf_v2.db.database import compute_recoded_enumeration_areas, split_families
+        recs = [{"province_code": "011", "city_mun_code": "01", "barangay_code": "003", "ean": ean,
+                 "new_enumeration_area_code": new, "ea_type": t, "geocode": f"01101003{ean}"}
+                for ean, new, t in (("001000", "001000", "RETAINED"), ("002000", "002000", "DELINEATED"),
+                                    ("002000", "005002", "DELINEATED"), ("003000", "003000", "DELINEATED"),
+                                    ("003000", "004003", "DELINEATED"))]
+        compute_recoded_enumeration_areas(recs)
+        self.assertEqual([r["recoded_ean"] for r in recs], ["001000", "002000", "004000", "003000", "005000"])
+        fam = split_families(recs)
+        order = sorted(recs, key=lambda r: fam[id(r)][:2] if id(r) in fam else (r["geocode"][:8] + r["recoded_ean"], 0))
+        self.assertEqual([r["recoded_ean"] for r in order], ["001000", "002000", "004000", "003000", "005000"])
+        self.assertEqual(fam[id(recs[1])][2], "Delineated from EA 002000 into 002000, 004000")
+        self.assertEqual(fam[id(recs[2])][2], "Delineated from EA 002000 (Prelim 005002)")
+        self.assertNotIn(id(recs[0]), fam)
 
 
 if __name__ == "__main__":

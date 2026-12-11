@@ -64,6 +64,18 @@ def _gpkg_geocode(r):
     return gc
 
 
+def _hh_diff(counts, popcen_hh):
+    """Sum of the 2026 household counts minus the 2024 POPCEN households, as '+n' / '-n' / '0'; '' if unknown."""
+    counts = [c for c in counts if str(c).strip()]
+    try:
+        if not counts:
+            return ""
+        d = int(round(sum(float(c) for c in counts) - float(popcen_hh)))
+    except (TypeError, ValueError):
+        return ""
+    return f"{d:+d}" if d else "0"
+
+
 def _entry_code(entry):
     c = str(entry.get("new_enumeration_area_code") or entry.get("new_ean") or ea_code_of(entry.get("code"))
             or entry.get("ean") or "").strip().replace(".0", "")
@@ -135,27 +147,28 @@ def match_sources(db, step=print, progress=None, cancelled=lambda: False):
             progress(30 + int(55 * i / max(1, len(geocodes))))
         p_rows, e_rows, g_rows = popcen.get(gc, []), earf.get(gc, []), gpkg.get(gc, [])
 
-        # Pair split rows of EARF and GeoPackage by their new EA code.
-        if len(e_rows) > 1 and len(g_rows) > 1:
-            used, aligned = set(), []
+        # Pair split rows of EARF and GeoPackage by their new EA code, then the rest in file order, so each
+        # GeoPackage piece stays one row even when the EARF was not made from the GeoPackage.
+        if e_rows and g_rows and max(len(e_rows), len(g_rows)) > 1:
+            used, hits = set(), []
             for e in e_rows:
                 code = _entry_code(e)
                 hit = next((j for j, g in enumerate(g_rows) if j not in used and _entry_code(g) == code), None)
-                if hit is None:
-                    aligned.append({})
-                else:
-                    aligned.append(g_rows[hit])
+                hits.append(hit)
+                if hit is not None:
                     used.add(hit)
-            aligned += [g for j, g in enumerate(g_rows) if j not in used]
-            if used:  # no piece pairs by code (no new EA code in the layer): keep the order, don't split them apart
-                g_rows = aligned
+            rest = iter([j for j in range(len(g_rows)) if j not in used])
+            order = [j if j is not None else next(rest, None) for j in hits]
+            g_rows = [g_rows[j] if j is not None else {} for j in order] + [g_rows[j] for j in rest]
+
+        start = len(records)
 
         n = max(len(p_rows), len(e_rows), len(g_rows), 1)
         for k in range(n):
             p = p_rows[k] if k < len(p_rows) else {}
             e = e_rows[k] if k < len(e_rows) else {}
             g = g_rows[k] if k < len(g_rows) else {}
-            status = _status(bool(p), bool(e), bool(g))
+            status = _status(bool(p), bool(e), bool(g))  # a daughter piece (e.g. 005002) is a new EA: no POPCEN
 
             if p:
                 geo_name = str(p.get("geographic_name", "") or "").strip()
@@ -200,15 +213,8 @@ def match_sources(db, step=print, progress=None, cancelled=lambda: False):
             e_bl = _clean_count(e.get("building_count") or e.get("earf_building_count")
                                 or _first_by_key(e, ("building count (2026)", "building count",
                                                      "building_count_2026", "bldg_count", "bldgcount")))
-            diff = ""
-            try:
-                if phh not in ("", "-", "nan", "None") and ehh not in ("", "-", "nan", "None"):
-                    d = int(round(float(ehh) - float(phh)))
-                    diff = f"{d:+d}" if d else "0"
-            except ValueError:
-                pass
-
-            new_raw = e.get("new_enumeration_area_code") or e.get("new_ean") or g.get("new_ean") or ""
+            # the GeoPackage piece's own code first, so code, polygon and 2026 counts come from one feature
+            new_raw = g.get("new_ean") or e.get("new_enumeration_area_code") or e.get("new_ean") or ""
             if not new_raw and g.get("code"):
                 g_code = str(g.get("code", "")).strip().replace(".0", "")
                 if len(g_code) == 6 and g_code.isdigit():
@@ -241,6 +247,7 @@ def match_sources(db, step=print, progress=None, cancelled=lambda: False):
             g_bl = _clean_count(g.get("bldg_count") or g.get("bldgcount"))
             hh_cnt = g_hh or e_hh or ehh
             bl_cnt = _clean_count(g_bl or e_bl or e.get("building_count"))
+            diff = _hh_diff([hh_cnt], phh)  # the HH Count the list shows, against POPCEN
             g_code = str(g.get("code") or "").strip()
             g_code = "" if g_code.replace(".", "").isdigit() else g_code  # 1004 is a feature class, not a type
             raw_type = str(g.get("ea_type") or g.get("type") or g_code or e.get("ea_type")
@@ -276,15 +283,25 @@ def match_sources(db, step=print, progress=None, cancelled=lambda: False):
                 # the EARF's 2024 estimate; blank for a split piece, where the PSO leaves it blank
                 "number_of_households": str(e.get("number_of_households") or "").strip(),
                 "number_of_buildings": str(e.get("number_of_buildings") or "").strip(),
+                # each file's own values, for FLAG-06 (EARF vs GeoPackage)
+                "earf_new_ean": _ean6(e.get("new_enumeration_area_code") or e.get("new_ean") or ""),
+                "gpkg_new_ean": _ean6(g.get("new_ean") or ""), "earf_hh_count": e_hh, "earf_bldg_count": e_bl,
             }
             if not is_summary_header_record(rec):
                 records.append(rec)
+
+        pieces = records[start:]
+        if len(pieces) > 1:  # a split EA: its 2024 households against the sum of its pieces, on the first piece
+            phh0 = next((r["popcen_households"] for r in pieces if r["popcen_households"]), "")
+            for r in pieces:
+                r["household_diff"] = ""
+            pieces[0]["household_diff"] = _hh_diff([r["household_count"] for r in pieces], phh0)
 
     if cancelled():
         return None
     progress(88)
     compute_recoded_enumeration_areas(records)
-    audit_matched_flags(records)  # FLAG-01 to FLAG-05, as when the original stores its match
+    audit_matched_flags(records)  # FLAG-01 to FLAG-06, as when the original stores its match
     for i, r in enumerate(records, 1):
         r["id"] = i
     db.matched = records

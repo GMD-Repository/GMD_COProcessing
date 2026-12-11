@@ -55,21 +55,33 @@ flowchart LR
 3. **POPCEN scope.** POPCEN is read only for the City/Municipalities found in the EARF or GeoPackage data. An EA
    that is missing in POPCEN takes its codes and names from its POPCEN barangay row.
 4. **Join.** All geocodes from the three sources are outer-joined. A geocode with several EARF / GeoPackage rows
-   (a delineated EA) gives one row each, paired by new EA code.
-5. **Values.** HH Count and Bldg Count come from the GeoPackage first, then the EARF. HH Diff is the EARF count
-   minus the POPCEN count. EA Type is RETAINED, DELINEATED or MERGED. Source Year is the PSO's own value (EARF,
+   (a delineated EA) gives one row per GeoPackage piece, paired by new EA code, then in file order, so an EARF
+   that was not made from the GeoPackage adds no extra rows. A daughter piece (e.g. 005002) is a new EA, so it
+   reads *Missing in POPCEN*.
+5. **Values.** HH Count and Bldg Count come from the GeoPackage first, then the EARF. HH Diff is the HH Count
+   minus the POPCEN count; for a delineated EA, the sum of its pieces minus the POPCEN count, on the first piece. EA Type is RETAINED, DELINEATED or MERGED. Source Year is the PSO's own value (EARF,
    else the GeoPackage `sy`); when it is blank, 2024 for RETAINED and 2026 otherwise. Recoded EAN is computed per
-   barangay.
-   - **New EAN** (the Final EARF's *Prelim Enumeration Area Code*) is the PSO's new EA code: the EARF's New
-     Enumeration Area Code, else the GeoPackage `new_ean`, else the EA of the polygon's geocode. The GeoPackage
-     `code` field (1004 for an EA, 1003 for a barangay) is a feature class and is never read as an EA code.
+   barangay: new pieces of a delineated EA are numbered after the last EA, in the order of the 2024 EA they came
+   from (Atok, Cattubo: 005002 from EA 002000 → 004000, 004003 from EA 003000 → 005000).
+   - In the Final EARF and the PCD each daughter sits right under the EA it came from, and the Final EARF
+     Remarks name the link: "Delineated from EA 002000 into 002000, 004000" on the mother and "Delineated from
+     EA 002000 (Prelim 005002)" on the daughter. Any other PSO remark is kept after it.
+   - **New EAN** (the Final EARF's *Prelim Enumeration Area Code*) is the PSO's new EA code: the GeoPackage
+     piece's `new_ean` first, else the EARF's New Enumeration Area Code, else the EA of the polygon's geocode.
+     The GeoPackage `code` field (1004 for an EA, 1003 for a barangay) is a feature class and is never read as
+     an EA code.
    - The Final EARF's **2024 EARF** columns hold 2024 values only: POPCEN households, else the EARF's 2024
      estimate, and the EARF's 2024 building estimate. A split piece that the EARF leaves blank stays blank.
-   - In the Final EARF and the PCD, the EA name column under **2024 EARF** names the 2024 EA: a split piece
+   - In the Final EARF, the EA name column sits under **2024 EARF** and names the 2024 EA: a split piece
      renumbered 005000 from EA 001000 reads "EA 001000". An EA with no 2024 EA keeps its final code.
+   - In the PCD, the EA name column sits under **2026 Preliminary EA** and names the Final EA Code
+     ("EA 005000"), and each barangay's EAs are listed by Final EA Code (001000, 002000, 003000, …).
    - **Number of EAs** counts each 2024 EA once: the split piece after the first is blank, and the province
      row shows the number of 2024 EAs (Adams: 4, though the PCD lists 5 final EAs).
-6. **Flags.** The validation flags (FLAG-01 to FLAG-05) are computed, and the result replaces the previous match.
+6. **Flags.** The validation flags (FLAG-01 to FLAG-06) are computed, and the result replaces the previous match.
+   FLAG-06 marks a row where the EARF and the GeoPackage disagree on the new EA code or the 2026 household /
+   building counts (the GeoPackage values are used). FLAG-05 (duplicate geocode) counts the 2024 geocode with
+   the new EA code, so split pieces are not duplicates.
 
 ## Match status
 

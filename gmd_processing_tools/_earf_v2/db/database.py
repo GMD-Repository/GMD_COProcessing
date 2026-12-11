@@ -429,7 +429,8 @@ def compute_recoded_enumeration_areas(records: List[Dict[str, Any]]) -> List[Dic
       - Rule B (Multi-EA Barangay - Retained / Base EAs): Sequentially numbered ending in '000' (e.g. '001000', '002000').
       - Rule C (Merged EA): Merged parts share the recoded code of their target merged EA.
       - Rule D (Delineated / Split EA - Appended to the last): Appended incrementally after the last base EA
-        (e.g. if base EAs are 001000, 002000, 003000, the new split '004003' becomes '004000').
+        (e.g. if base EAs are 001000, 002000, 003000, the new split '004003' becomes '004000'), in the order of
+        the 2024 EAs they came from (Atok: 005002 from EA 002000 -> 004000, 004003 from EA 003000 -> 005000).
     """
     if not records:
         return records
@@ -576,7 +577,12 @@ def compute_recoded_enumeration_areas(records: List[Dict[str, Any]]) -> List[Dic
             return (int(digits) if digits else 999999, k)
 
         sorted_base = sorted(base_merged_entities, key=sort_key)
-        sorted_delineated = sorted(delineated_entities, key=sort_key)
+        # new pieces in the order of the 2024 EA each came from, then by their own code (user decision 2026-12-11)
+        source_ea = {}
+        for r, ent_key, kind, norm_nean, old_ean in record_entities:
+            if kind == "DELINEATED":
+                source_ea.setdefault(ent_key, old_ean)
+        sorted_delineated = sorted(delineated_entities, key=lambda k: (sort_key(source_ea.get(k) or k), sort_key(k)))
 
         ordered_all_entities = sorted_base + sorted_delineated
 
@@ -665,6 +671,16 @@ def filter_pcd_records(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return filtered_records
 
 
+def _dup_geocode_key(r: Dict[str, Any]) -> str:
+    """FLAG-05's key: the final geocode, else the 2024 geocode with the new EA code (split pieces share the
+    2024 geocode but not the code, so they are not duplicates)."""
+    gc = str(r.get("geocode") or "").strip()
+    final_gc = str(r.get("ea_geocode") or "").strip()
+    if final_gc or not gc:
+        return final_gc
+    return f"{gc}|{str(r.get('new_enumeration_area_code') or r.get('new_ean') or '').strip()}"
+
+
 def audit_matched_flags(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """
     Evaluates 5 critical PSA cartography validation flags across reconciled records:
@@ -673,6 +689,7 @@ def audit_matched_flags(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
       - FLAG-03: Source year consistency against GPKG ea_type (Retained -> 2024, Others -> 2026).
       - FLAG-04: EA count should not be null, empty, or zero for pure EA records.
       - FLAG-05: No duplicate final 14-digit geocode across physical features.
+      - FLAG-06: The Preliminary EARF and the EA GeoPackage disagree on the new EA code or the 2026 counts.
     Populates 'validation_flags' and 'flag_notes' in each record dict.
     """
     if not records:
@@ -687,7 +704,7 @@ def audit_matched_flags(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             r["flag_notes"] = ""
             continue
         gc = str(r.get("geocode") or "").strip()
-        final_gc = str(r.get("ea_geocode") or gc).strip()
+        final_gc = _dup_geocode_key(r)
         if final_gc:
             geocode_counts[final_gc] += 1
 
@@ -756,11 +773,24 @@ def audit_matched_flags(records: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 notes.append("FLAG-04: EA count is null, blank, or zero")
 
             # FLAG-05: no duplicate geocode
-            gc = str(r.get("geocode") or "").strip()
-            final_gc = str(r.get("ea_geocode") or gc).strip()
+            final_gc = _dup_geocode_key(r)
             if final_gc and geocode_counts[final_gc] > 1:
                 flags.append("FLAG-05")
                 notes.append(f"FLAG-05: Duplicate geocode detected ({geocode_counts[final_gc]} occurrences)")
+
+            # FLAG-06: EARF vs GeoPackage on the same piece (the match uses the GeoPackage's values)
+            diffs = []
+            e_code, g_code = str(r.get("earf_new_ean") or ""), str(r.get("gpkg_new_ean") or "")
+            if e_code and g_code and e_code != g_code:
+                diffs.append(f"New EA Code EARF {e_code} vs GPKG {g_code}")
+            for label, e_key, g_key in (("HH", "earf_hh_count", "gpkg_hh_count"),
+                                        ("Bldg", "earf_bldg_count", "gpkg_bldg_count")):
+                e_val, g_val = to_whole_number_str(r.get(e_key)), to_whole_number_str(r.get(g_key))
+                if e_val and g_val and e_val != g_val:
+                    diffs.append(f"{label} EARF {e_val} vs GPKG {g_val}")
+            if diffs:
+                flags.append("FLAG-06")
+                notes.append(f"FLAG-06: {'; '.join(diffs)} (GeoPackage used)")
 
             r["validation_flags"] = "; ".join(flags)
             r["flag_notes"] = "; ".join(notes)
@@ -798,6 +828,38 @@ def extract_sort_geocode(r_item: Dict[str, Any]) -> str:
     if not ea_gc or len(ea_gc) != 14:
         ea_gc = f"{p}{m}{b}{final_ea}"
     return ea_gc
+
+
+def _ean6_str(value: Any) -> str:
+    s = str(value or "").strip().replace(".0", "")
+    if s.isdigit() and len(s) < 6:
+        s = f"{int(s):03d}000" if len(s) <= 3 else f"{int(s):06d}"
+    return s
+
+
+def split_families(b_recs: List[Dict[str, Any]]) -> Dict[int, Tuple[str, int, str]]:
+    """The delineated 2024 EAs of one barangay and their pieces: {id(piece): (sort key, place, remark)}.
+
+    The mother is the piece that keeps the 2024 code (else the lowest final code); its daughters sort right
+    after it, and the remarks name the link (user decision 2026-12-11)."""
+    groups = collections.defaultdict(list)
+    for r in b_recs:
+        if "MERG" not in str(r.get("ea_type") or r.get("ea_lifecycle") or "").upper():
+            groups[_ean6_str(r.get("ean"))].append(r)
+    out = {}
+    for ean, pieces in groups.items():
+        types = " ".join(str(p.get("ea_type") or p.get("ea_lifecycle") or "").upper() for p in pieces)
+        if not ean or len(pieces) < 2 or not ("DELIN" in types or "SPLIT" in types):
+            continue
+        final = {id(p): _ean6_str(p.get("recoded_ean") or p.get("final_ean")) for p in pieces}
+        pieces = sorted(pieces, key=lambda p: (final[id(p)] != ean, extract_sort_geocode(p)))
+        key = extract_sort_geocode(pieces[0])
+        for place, p in enumerate(pieces):
+            prelim = _ean6_str(p.get("new_enumeration_area_code") or p.get("new_ean"))
+            rem = (f"Delineated from EA {ean} into {', '.join(final[id(q)] for q in pieces)}" if place == 0
+                   else f"Delineated from EA {ean} (Prelim {prelim})")
+            out[id(p)] = (key, place, rem)
+    return out
 
 
 def export_matched_to_excel(
@@ -953,24 +1015,25 @@ def export_matched_to_excel(
     cell_a3.border = thin_border
 
     if is_pcd:
-        # PCD: 2024 EARF covers Old Geocode to Name (Cols B to H, cols 2 to 8)
-        ws1.merge_cells("B3:H3")
+        # PCD: 2024 EARF covers Old Geocode to Number of EAs (Cols B to G, cols 2 to 7)
+        ws1.merge_cells("B3:G3")
         ws1["B3"] = "2024 EARF"
         ws1["B3"].font = font_group_header
         ws1["B3"].alignment = center_align
 
-        for c in range(2, 9):
+        for c in range(2, 8):
             cell = ws1.cell(row=3, column=c)
             cell.fill = fill_green_grp
             cell.border = thin_border
 
-        # PCD: 2026 Preliminary EA covers Final EA Code, Household Count, Building Count, Remarks (Cols I to L, cols 9 to 12)
-        ws1.merge_cells("I3:L3")
-        ws1["I3"] = "2026 Preliminary EA"
-        ws1["I3"].font = font_group_header
-        ws1["I3"].alignment = center_align
+        # PCD: 2026 Preliminary EA covers Name (the final EA), Final EA Code, Household Count, Building Count,
+        # Remarks (Cols H to L, cols 8 to 12; user decision 2026-12-11)
+        ws1.merge_cells("H3:L3")
+        ws1["H3"] = "2026 Preliminary EA"
+        ws1["H3"].font = font_group_header
+        ws1["H3"].alignment = center_align
 
-        for c in range(9, 13):
+        for c in range(8, 13):
             cell = ws1.cell(row=3, column=c)
             cell.fill = fill_blue_grp
             cell.border = thin_border
@@ -1027,7 +1090,7 @@ def export_matched_to_excel(
         cell.alignment = wrap_center_align
         if idx == 1:
             cell.fill = fill_neutral_gray
-        elif (is_pcd and idx <= 8) or (not is_pcd and idx <= 9):
+        elif (is_pcd and idx <= 7) or (not is_pcd and idx <= 9):
             cell.fill = fill_green_grp
         else:
             cell.fill = fill_blue_grp
@@ -1057,7 +1120,7 @@ def export_matched_to_excel(
         cell.alignment = center_align
         if idx == 1:
             cell.fill = fill_neutral_gray
-        elif (is_pcd and idx <= 8) or (not is_pcd and idx <= 9):
+        elif (is_pcd and idx <= 7) or (not is_pcd and idx <= 9):
             cell.fill = fill_green_grp
         else:
             cell.fill = fill_blue_grp
@@ -1241,6 +1304,12 @@ def export_matched_to_excel(
         # Iterate Barangays
         for b_code in sorted(brgys_map.keys()):
             b_recs = sorted(brgys_map[b_code], key=_extract_sort_geocode)
+            families = split_families(b_recs)
+            if is_pcd:  # the PCD lists the EAs by Final EA Code (user decision 2026-12-11)
+                b_recs.sort(key=lambda r: (_ean6_str(r.get("recoded_ean") or r.get("new_enumeration_area_code")
+                                                     or r.get("new_ean") or r.get("ean")), _extract_sort_geocode(r)))
+            else:  # the Final EARF puts each daughter right under the EA it came from
+                b_recs.sort(key=lambda r: families[id(r)][:2] if id(r) in families else (_extract_sort_geocode(r), 0))
             b_name = str(b_recs[0].get("geographic_name") or b_recs[0].get("areaname") or b_recs[0].get("barangay") or "").strip().upper()
             if " - EA" in b_name:
                 b_name = b_name.split(" - EA")[0].strip()
@@ -1317,6 +1386,9 @@ def export_matched_to_excel(
 
                 src_y = str(r.get("source_year") or ("2024" if ea_t == "RETAINED" else "2026")).strip()
                 rem_str = "" if is_pcd else str(r.get("remarks") or r.get("earf_remarks") or "").strip()
+                if not is_pcd and id(r) in families:  # name the link; keep any other PSO remark after it
+                    rem_str = families[id(r)][2] + ("" if not rem_str or rem_str.lower().startswith("delineated from")
+                                                    else f"; {rem_str}")
 
                 is_merged = (ea_t == "MERGED")
                 is_absorbed = (id(r) in absorbed_set) and not r.get("from_exported_gpkg")
@@ -1328,8 +1400,8 @@ def export_matched_to_excel(
                 if is_pcd:
                     if is_absorbed:
                         continue
-                    # Column (7) sits under 2024 EARF: name the 2024 (POPCEN) EA; an EA with none keeps its final code
-                    effective_name_ean = ean_raw if ean_raw.strip("0") else (final_ea or prelim_ea or ean_raw)
+                    # PCD column (7) sits under 2026 Preliminary EA: name the final EA (user decision 2026-12-11)
+                    effective_name_ean = final_ea or prelim_ea or ean_raw
                     old_ea_gc = f"{p_c.zfill(3)}{m_c.zfill(2)}{b_code.zfill(3)}{ean_raw.zfill(6)}"
                     # PCD: Kept Household Count and Building Count from 2026 Preliminary EA (Cols J & K).
                     # Columns H (2024 HH Count), I (2024 Bldg Count), J (Prelim EA), N (EA Type), O (Source Year) removed.
@@ -1933,7 +2005,7 @@ def export_output_summary_to_excel(
         Household / Building workloads, and total flagged validation discrepancies.
       - Sheet 2: 'Validation Flags & Exceptions'
         Complete itemized audit register of all flagged records across the 5 rules
-        (FLAG-01 to FLAG-05) with details and recommended corrective actions.
+        (FLAG-01 to FLAG-06) with details and recommended corrective actions.
     """
     import openpyxl
     from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
@@ -2416,6 +2488,8 @@ def export_output_summary_to_excel(
                 actions.append("Populate EA Count (must be non-zero integer >= 1).")
             if "FLAG-05" in flags_str:
                 actions.append("Deduplicate geocode features or adjust 6-digit EAN suffix.")
+            if "FLAG-06" in flags_str:
+                actions.append("Reconcile the Preliminary EARF with the EA GeoPackage; the deliverables use the GeoPackage values.")
             rec_action = "; ".join(actions) if actions else "Review record attributes."
 
             row_data = [

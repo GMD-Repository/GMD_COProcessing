@@ -63,7 +63,7 @@ EARF tools fail to import on QGIS 3.28 until 2026-12-10). Check with `ast.parse`
 1. Load (worker thread): `read_popcen_file`, `read_earf_file`, `read_ea_frame`+`gpkg_rows_from_frame` →
    `db.popcen / db.earf / db.gpkg` (lists of dicts). Project layers load on the GUI thread (`import_layers`).
 2. `match_sources(db)`: outer join on 14-digit geocode → `db.matched`, then `compute_recoded_enumeration_areas`
-   and `audit_matched_flags` (FLAG-01..05).
+   and `audit_matched_flags` (FLAG-01..06).
 3. Export (worker): `city_polygons(geom_sources, codes)` builds one memory layer per City/Mun →
    `db.export_matched_to_gpkg(...)` → `export_matched_records_to_gpkg` → `<pppmm>_ea2026.gpkg`; then
    Final EARF / MIS / PCD Excel writers. Count check: written features must equal polygons kept, else the gpkg is deleted.
@@ -80,13 +80,21 @@ EARF tools fail to import on QGIS 3.28 until 2026-12-10). Check with `ast.parse`
 - GPKG `code` is a **feature class** (1004 EA, 1003 barangay; seen in every real PSO layer), never an EA code.
   `_earf_v2` reads it as one only when it has 6 digits (`core/algorithm.py` `ea_code_of`). Before 2026-12-11 V2
   read it as the new EA code, so every Final EARF Prelim EA Code was `001004`.
-- Prelim EA Code = PSO new EA code: EARF *New Enumeration Area Code*, else GPKG `new_ean`, else the geocode's EA.
+- Prelim EA Code = PSO new EA code: GPKG piece `new_ean` first, else EARF *New Enumeration Area Code*, else the
+  geocode's EA (user decision 2026-12-11, Atok: the EARF was not made from the GPKG). Split pieces pair by code,
+  then leftovers in file order (one row per GPKG piece). FLAG-06 = EARF vs GPKG code / 2026 HH / Bldg differ
+  (`earf_new_ean`, `gpkg_new_ean`, `earf_hh_count`, `earf_bldg_count` on the record). FLAG-05 keys on
+  `ea_geocode`, else 2024 geocode + Prelim code (`_dup_geocode_key`). HH Diff = HH Count − POPCEN; split EA:
+  sum of pieces on the first piece. Daughter pieces stay `UNMATCHED_GPKG_EARF` (no POPCEN; user, 2026-12-11).
   Adams 02801 (real PSO data): EA 001000 split into `001000` + `005001`, recoded `001000` + `005000`; both
   pieces keep the 2024 geocode, so `load_records_from_exported_gpkg` looks up the recoded EAN before the geocode.
 - Final EARF 2024 columns: POPCEN households, else the EARF 2024 estimate (`number_of_households` /
   `number_of_buildings` carried by matching); never the 2026 counts.
-- Final EARF / PCD column 7 ("EA nnnnnn", under 2024 EARF) names the 2024 `ean`, not the recoded EAN
+- Final EARF column 7 ("EA nnnnnn", under 2024 EARF) names the 2024 `ean`, not the recoded EAN
   (user decision 2026-12-11); only an EA with no 2024 code falls back to the final code.
+- PCD column H ("EA nnnnnn") sits under the blue 2026 Preliminary EA banner (merge H3:L3; 2024 EARF is
+  B3:G3) and names the final EA (`recoded_ean`). PCD rows sort by Final EA Code within each barangay;
+  the Final EARF keeps each daughter under its mother (`split_families`). User decisions 2026-12-11.
 - Number of EAs (Final col 6 / PCD col 7): 1 on the first row of each 2024 EA geocode, blank on later split
   pieces; province row = count of 2024 EAs (`seen_2024`), filled after the rows (user decision 2026-12-11).
 - GPKG deliverable holds **only polygons from loaded EA sources**, never EARF/POPCEN-only rows.
@@ -100,7 +108,12 @@ EARF tools fail to import on QGIS 3.28 until 2026-12-10). Check with `ast.parse`
   - Rule A: a barangay with a single EA is coded `000000`.
   - Rule B: base EAs are numbered `NNN000`.
   - Rule C: merged parts share their target's code.
-  - Rule D: split EAs are appended after the last base EA (EARF `003002` → `003000`).
+  - Rule D: split EAs are appended after the last base EA (EARF `003002` → `003000`), in the order of their
+    source 2024 EA, then their own code (user decision 2026-12-11; Atok `005002`/EA 002000 → `004000`,
+    `004003`/EA 003000 → `005000`).
+  - Final EARF / PCD writer: `split_families(b_recs)` puts each daughter right under its mother (the piece that
+    keeps the 2024 code) and writes the Final EARF remark "Delineated from EA X into A, B" / "Delineated from
+    EA X (Prelim P)"; any other PSO remark follows after "; ".
   This differs from the writer's collision renumbering (issue 2).
 - Test data: `C:\Users\Admin\Documents\test` (now Taft 02623: Eastern Samar POPCEN, EARF, EA GeoPackage with one
   invalid polygon `02623020002000`, plus a QGIS export in `output\`; it held Altavas 00401 before) and `C:\Users\Admin\Documents\Malita (Capital)` (deliverables only, no inputs).
