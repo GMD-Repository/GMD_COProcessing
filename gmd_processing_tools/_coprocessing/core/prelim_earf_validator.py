@@ -136,6 +136,15 @@ VALIDATION_SPECS = [
         "headers": ["Geocode", "Prov", "Mun", "Brgy", "EA", "Source Year", "Remarks"],
         "severity": "WARNING",
     },
+    {
+        "id": "unpaired_merged_ea",
+        "tabs": "prelim EARF",
+        "title": "Unpaired Merged EA",
+        "description": "Merged EA without a merge partner within the same barangay",
+        "remarks": "create new sheet named values under validation_id",
+        "headers": ["Geocode", "Prov", "Mun", "Brgy", "EA", "New EA Code", "EA Type", "Remarks"],
+        "severity": "ERROR",
+    },
 ]
 
 VALIDATION_MAP = {rule["id"]: rule for rule in VALIDATION_SPECS}
@@ -210,6 +219,8 @@ def run_prelim_earf_validations(
     geocode_counts: Dict[str, int] = {}
     # dup_new_ean: (prov, mun, brgy, new_ean) occurrences
     brgy_new_ean_counts: Dict[Tuple[str, str, str, str], int] = {}
+    # unpaired_merged_ea: count of MERGED EA records per (prov, mun, brgy)
+    brgy_merged_counts: Dict[Tuple[str, str, str], int] = {}
 
     for r in earf_records:
         rec_id = r.get("id")
@@ -223,6 +234,7 @@ def run_prelim_earf_validations(
         mun = _clean_str(r.get("mun"))
         brgy = _clean_str(r.get("brgy"))
         new_ean = _clean_str(r.get("new_enumeration_area_code"))
+        ea_type_pre = _clean_str(r.get("ea_type")).upper()
 
         # Skip barangay header rows from EA count maps
         if ea and ea != "000000":
@@ -231,6 +243,9 @@ def run_prelim_earf_validations(
             if new_ean and prov and mun and brgy:
                 key = (prov, mun, brgy, new_ean)
                 brgy_new_ean_counts[key] = brgy_new_ean_counts.get(key, 0) + 1
+            if ea_type_pre == "MERGED" and prov and mun and brgy:
+                bkey = (prov, mun, brgy)
+                brgy_merged_counts[bkey] = brgy_merged_counts.get(bkey, 0) + 1
 
     # 2. Iterate each EARF record and evaluate rules
     earf_pure_geocodes: Set[str] = set()
@@ -334,6 +349,14 @@ def run_prelim_earf_validations(
             # Rule 13: null_sy (Missing Source Year)
             if not source_year:
                 _flag("null_sy", "Missing Source Year (Source Year is blank or null)")
+
+            # Rule 14: unpaired_merged_ea (Merged EA must have at least 2 MERGED records in the same barangay)
+            if ea_type_norm == "MERGED" and prov and mun and brgy:
+                if brgy_merged_counts.get((prov, mun, brgy), 0) < 2:
+                    _flag(
+                        "unpaired_merged_ea",
+                        f"Merged EA '{ea}' has no merge partner in Brgy {brgy} (only 1 MERGED record found)",
+                    )
 
         if progress_callback and idx % 1000 == 0:
             progress_callback(int((idx / total) * 90), f"Evaluating validation rules ({idx:,} / {total:,})...")

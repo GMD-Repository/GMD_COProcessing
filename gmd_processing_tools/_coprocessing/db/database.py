@@ -1581,7 +1581,7 @@ def export_matched_to_excel(
                 rem_str = "" if is_pcd else str(r.get("remarks") or r.get("earf_remarks") or "").strip()
 
                 is_merged = (ea_t == "MERGED")
-                is_absorbed = (id(r) in absorbed_set) and not r.get("from_exported_gpkg")
+                is_absorbed = (bool(r.get("is_absorbed_partner")) or (id(r) in absorbed_set)) and not r.get("from_exported_gpkg")
 
                 if is_pcd:
                     if is_absorbed:
@@ -6390,6 +6390,68 @@ class POPCENDatabase:
                     rows = self.load_records_from_exported_gpkg(target_gpkg, city_mun=city_mun)
                 except Exception:
                     rows = []
+                if rows:
+                    # Final EARF only: re-attach absorbed merged partner rows from matched_records
+                    # (which have no physical polygon in the exported GPKG) so they appear with blank Cols J-M.
+                    try:
+                        db_rows, _ = self.query_matched_records(
+                            search=search,
+                            status=status,
+                            ea_lifecycle=ea_lifecycle,
+                            discrepancy_only=discrepancy_only,
+                            city_mun=city_mun,
+                            limit=1000000,
+                            offset=0,
+                        )
+                        if db_rows:
+                            absorbed_ids = identify_absorbed_records(db_rows)
+                            existing_keys = set()
+                            for g_r in rows:
+                                b_k = str(g_r.get("bgy_geocode") or "").strip()
+                                if not b_k:
+                                    p_s = str(g_r.get("province_code") or "").strip().zfill(3)
+                                    m_s = str(g_r.get("city_mun_code") or "").strip().zfill(2)
+                                    bg_s = str(g_r.get("barangay_code") or "").strip().zfill(3)
+                                    b_k = f"{p_s}{m_s}{bg_s}"
+                                ev = to_whole_number_str(g_r.get("ean") or "").replace(".0", "").strip()
+                                if ev:
+                                    existing_keys.add((b_k, ev.zfill(6) if ev.isdigit() and len(ev) < 6 else ev))
+
+                            for d_r in db_rows:
+                                if is_summary_header_record(d_r):
+                                    continue
+                                ea_t_d = str(d_r.get("ea_type") or d_r.get("ea_lifecycle") or "").strip().upper()
+                                rem_d = str(d_r.get("earf_remarks") or d_r.get("remarks") or d_r.get("popcen_remarks") or "").strip().lower()
+                                is_abs_cand = (id(d_r) in absorbed_ids) or (
+                                    ("MERG" in ea_t_d or "merged to" in rem_d or "merged into" in rem_d)
+                                    and not (d_r.get("in_gpkg") or d_r.get("has_geometry"))
+                                )
+                                if not is_abs_cand:
+                                    continue
+                                gc_d = str(d_r.get("geocode") or "").strip()
+                                p_d = str(d_r.get("province_code") or (gc_d[:3] if len(gc_d) >= 3 else "")).strip().zfill(3)
+                                m_d = str(d_r.get("city_mun_code") or (gc_d[3:5] if len(gc_d) >= 5 else "")).strip().zfill(2)
+                                b_d = str(d_r.get("barangay_code") or (gc_d[5:8] if len(gc_d) >= 8 else "")).strip().zfill(3)
+                                bgy_d = f"{p_d}{m_d}{b_d}"
+                                ean_d = to_whole_number_str(d_r.get("ean") or (gc_d[-6:] if len(gc_d) >= 14 else "")).replace(".0", "").strip()
+                                if ean_d.isdigit() and len(ean_d) < 6:
+                                    ean_d = ean_d.zfill(6)
+                                if (bgy_d, ean_d) in existing_keys:
+                                    continue
+                                existing_keys.add((bgy_d, ean_d))
+                                partner_rec = dict(d_r)
+                                partner_rec["province_code"] = p_d
+                                partner_rec["city_mun_code"] = m_d
+                                partner_rec["barangay_code"] = b_d
+                                partner_rec["bgy_geocode"] = bgy_d
+                                partner_rec["ean"] = ean_d
+                                partner_rec["ea_geocode"] = f"{bgy_d}{ean_d}" if ean_d else gc_d
+                                partner_rec["ea_type"] = "MERGED"
+                                partner_rec["from_exported_gpkg"] = False
+                                partner_rec["is_absorbed_partner"] = True
+                                rows.append(partner_rec)
+                    except Exception:
+                        pass
 
         if not rows:
             rows, _ = self.query_matched_records(
@@ -7878,12 +7940,24 @@ class POPCENDatabase:
                     ready_cnt = sum([1 if g_exists else 0, 1 if fe_exists else 0, 1 if me_exists else 0, 1 if pe_exists else 0])
                     comp_ratio = f"{ready_cnt}/4"
 
+                    reg_v = r_dict.get("region", "") or ""
+                    prov_v = r_dict.get("province", "") or ""
+                    sf_p = r_dict.get("subfolder_path", "") or ""
+                    if (not reg_v or not prov_v) and sf_p:
+                        norm_sf = sf_p.replace("/", os.sep).rstrip(os.sep)
+                        p_dir = os.path.dirname(norm_sf)
+                        gp_dir = os.path.dirname(p_dir)
+                        if not prov_v and p_dir and os.path.basename(p_dir):
+                            prov_v = os.path.basename(p_dir)
+                        if not reg_v and gp_dir and os.path.basename(gp_dir):
+                            reg_v = os.path.basename(gp_dir)
+
                     records.append({
                         "code": c_code,
                         "name": m_name,
                         "clean_name": clean_cm,
-                        "region": r_dict.get("region", ""),
-                        "province": r_dict.get("province", ""),
+                        "region": reg_v,
+                        "province": prov_v,
                         "pppmm": r_dict.get("pppmm", ""),
                         "status": r_dict.get("status", "MISSING"),
                         "completion_ratio": comp_ratio,
@@ -8079,6 +8153,25 @@ class POPCENDatabase:
             hier_info=hier
         )
         if rec:
+            fp = rec.get("folder_path") or rec.get("subfolder_path") or ""
+            if (not rec.get("region") or not rec.get("province")) and fp:
+                norm_fp = fp.replace("/", os.sep).rstrip(os.sep)
+                if root_dir and os.path.normcase(os.path.abspath(norm_fp)).startswith(os.path.normcase(os.path.abspath(root_dir))):
+                    rel_parts = os.path.relpath(norm_fp, root_dir).split(os.sep)
+                    if len(rel_parts) >= 3:
+                        if not rec.get("region"):
+                            rec["region"] = rel_parts[0]
+                        if not rec.get("province"):
+                            rec["province"] = rel_parts[1]
+                    elif len(rel_parts) == 2 and not rec.get("region"):
+                        rec["region"] = rel_parts[0]
+                else:
+                    p_dir = os.path.dirname(norm_fp)
+                    gp_dir = os.path.dirname(p_dir)
+                    if not rec.get("province") and p_dir:
+                        rec["province"] = os.path.basename(p_dir)
+                    if not rec.get("region") and gp_dir:
+                        rec["region"] = os.path.basename(gp_dir)
             self.save_monitoring_records([rec], root_dir)
         return rec
 
