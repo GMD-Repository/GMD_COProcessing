@@ -113,7 +113,10 @@ EARF tools fail to import on QGIS 3.28 until 2026-12-10). Check with `ast.parse`
     `004003`/EA 003000 → `005000`).
   - Final EARF / PCD writer: `split_families(b_recs)` puts each daughter right under its mother (the piece that
     keeps the 2024 code) and writes the Final EARF remark "Delineated from EA X into A, B" / "Delineated from
-    EA X (Prelim P)"; any other PSO remark follows after "; ".
+    EA X (Prelim P)"; any other PSO remark follows after "; ". The Reconciliation Log's 2026 EARF Remarks
+    column repeats the Sheet 1 remark (`final_remarks`, keyed by `id(record)`); its 2024 POPCEN Remarks column
+    is `popcen_remarks` only, carried from the matched record in `load_records_from_exported_gpkg` (no
+    fallback to the EARF remark; the CSV export's POPCEN Remarks column likewise). User decision 2026-12-11.
   This differs from the writer's collision renumbering (issue 2).
 - Test data: `C:\Users\Admin\Documents\test` (now Taft 02623: Eastern Samar POPCEN, EARF, EA GeoPackage with one
   invalid polygon `02623020002000`, plus a QGIS export in `output\`; it held Altavas 00401 before) and `C:\Users\Admin\Documents\Malita (Capital)` (deliverables only, no inputs).

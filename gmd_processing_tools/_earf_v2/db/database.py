@@ -1265,6 +1265,8 @@ def export_matched_to_excel(
     ws1.row_dimensions[current_row].height = 20
     current_row += 1
 
+    final_remarks = {}  # id(record) -> Sheet 1 Remarks, repeated in the Reconciliation Log (user decision 2026-12-11)
+
     # 2. Iterate Municipalities
     for (p_c, m_c), brgys_map in sorted(muns_dict.items()):
         # Municipality Header Row
@@ -1389,6 +1391,7 @@ def export_matched_to_excel(
                 if not is_pcd and id(r) in families:  # name the link; keep any other PSO remark after it
                     rem_str = families[id(r)][2] + ("" if not rem_str or rem_str.lower().startswith("delineated from")
                                                     else f"; {rem_str}")
+                final_remarks[id(r)] = rem_str
 
                 is_merged = (ea_t == "MERGED")
                 is_absorbed = (id(r) in absorbed_set) and not r.get("from_exported_gpkg")
@@ -1569,6 +1572,8 @@ def export_matched_to_excel(
                     "ea_subject_for_merging", "popcen_remarks"
                 ):
                     val = ""
+                elif k == "earf_remarks" and id(r) in final_remarks:
+                    val = final_remarks[id(r)]  # the same remark as Sheet 1
                 else:
                     val = r.get(k, "")
                     if (val is None or val == "") and k == "new_enumeration_area_code":
@@ -1578,8 +1583,6 @@ def export_matched_to_excel(
                     elif (val is None or val == "") and k == "building_count":
                         val = r.get("earf_building_count", "")
                     elif (val is None or val == "") and k == "earf_remarks":
-                        val = r.get("remarks", "")
-                    elif (val is None or val == "") and k == "popcen_remarks" and is_pop:
                         val = r.get("remarks", "")
                     elif (val is None or val == "") and k == "no_of_households" and is_pop:
                         val = r.get("popcen_households", "")
@@ -2805,8 +2808,6 @@ class POPCENDatabase:
                         v = r.get("earf_household_count") or r.get("earf_households", "")
                     elif (v is None or v == "") and k == "building_count":
                         v = r.get("earf_building_count", "")
-                    elif (v is None or v == "") and k == "popcen_remarks" and is_pop:
-                        v = r.get("remarks", "")
                     elif (v is None or v == "") and k == "earf_remarks":
                         v = r.get("remarks", "")
                     elif (v is None or v == "") and k == "no_of_households" and is_pop:
@@ -3028,6 +3029,7 @@ class POPCENDatabase:
                 "source_year": sy,
                 "remarks": remarks,
                 "earf_remarks": remarks,
+                "popcen_remarks": str(matched_db.get("popcen_remarks") or "").strip() if matched_db else "",
                 "in_popcen": matched_db.get("in_popcen", 1) if matched_db else 1,
                 "in_earf": 1,
                 "in_gpkg": 1,

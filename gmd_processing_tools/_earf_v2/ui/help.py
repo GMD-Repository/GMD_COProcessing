@@ -82,7 +82,8 @@ HELP_HTML = f"""
         they came from (Atok: 005002 from EA 002000 → 004000, 004003 from EA 003000 → 005000).</li>
     <li>In the Final EARF and the PCD each daughter sits right under the EA it came from, and the Final EARF
         Remarks name the link: <i>Delineated from EA 002000 into 002000, 004000</i> on the mother,
-        <i>Delineated from EA 002000 (Prelim 005002)</i> on the daughter.</li>
+        <i>Delineated from EA 002000 (Prelim 005002)</i> on the daughter. The Reconciliation Log repeats the
+        same remark; its 2024 POPCEN Remarks column shows only the POPCEN file's own remark.</li>
   </ul>
 
   {_H3}Buttons</h3>

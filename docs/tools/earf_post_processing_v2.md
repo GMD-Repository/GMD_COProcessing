@@ -65,7 +65,9 @@ flowchart LR
    from (Atok, Cattubo: 005002 from EA 002000 → 004000, 004003 from EA 003000 → 005000).
    - In the Final EARF and the PCD each daughter sits right under the EA it came from, and the Final EARF
      Remarks name the link: "Delineated from EA 002000 into 002000, 004000" on the mother and "Delineated from
-     EA 002000 (Prelim 005002)" on the daughter. Any other PSO remark is kept after it.
+     EA 002000 (Prelim 005002)" on the daughter. Any other PSO remark is kept after it. The Reconciliation Log
+     (sheet 2) repeats the same remark in its 2026 EARF *Remarks* column; its 2024 POPCEN *Remarks* column shows
+     only the POPCEN file's own remark, as does the CSV export's.
    - **New EAN** (the Final EARF's *Prelim Enumeration Area Code*) is the PSO's new EA code: the GeoPackage
      piece's `new_ean` first, else the EARF's New Enumeration Area Code, else the EA of the polygon's geocode.
      The GeoPackage `code` field (1004 for an EA, 1003 for a barangay) is a feature class and is never read as
