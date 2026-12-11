@@ -11,6 +11,7 @@ def classFactory(iface):  # noqa: N802 (QGIS API name)
         if (
             mod_name.startswith("GMD_COProcessing")
             or mod_name.startswith("_coprocessing")
+            or mod_name.startswith("_earf_v2")
             or mod_name.startswith("gmd_processing_tools")
             or mod_name in ("dialog", "database", "plugin", "script_registry")
         ):
