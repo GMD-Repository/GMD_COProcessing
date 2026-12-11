@@ -164,7 +164,8 @@ def gpkg_rows_from_frame(df, taken_uuids):
         "barangay": col("barangay", "brgy", "barangay_code", "brgy_code", "b_code"),
         "ean": col("ean", "ea", "ea_code"),
         "name": col("name", "areaname", "geographic_name", "barangay_name"),
-        "new_ean": col("new_ean", "code", "new_ea_code", "new enumeration area code", "new_enumeration_area_code"),
+        # not "code": PSO EA layers keep a feature-class code there (1004 EA, 1003 barangay), not the EA code
+        "new_ean": col("new_ean", "new_ea_code", "new enumeration area code", "new_enumeration_area_code"),
         "hh_count": col("hh_count", "hhcount", "household_count", "household count", "number_of_households",
                         "number of households"),
         "bldg_count": col("bldg_count", "bldgcount", "building_count", "building count", "number_of_buildings",

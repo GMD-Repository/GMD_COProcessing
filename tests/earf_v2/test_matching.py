@@ -63,6 +63,15 @@ class MatchSources(unittest.TestCase):
     def test_cancel(self):
         self.assertIsNone(match_sources(self.db, step=lambda m: None, cancelled=lambda: True))
 
+    def test_pso_feature_code_is_not_the_new_ea_code(self):
+        # A PSO EA layer: Geocode, name and code = 1004 (feature class). The new EA code is the geocode's.
+        import pandas as pd
+        from _earf_v2.readers import gpkg_rows_from_frame
+        frame = pd.DataFrame([{"Geocode": "08603001002000", "name": "EA 002000", "code": "1004"}])
+        self.db.earf, self.db.gpkg = [], gpkg_rows_from_frame(frame, set())
+        self.assertEqual(self.db.gpkg[0]["new_ean"], "")
+        self.assertEqual(self.rows()["08603001002000"]["new_enumeration_area_code"], "002000")
+
 
 if __name__ == "__main__":
     unittest.main()

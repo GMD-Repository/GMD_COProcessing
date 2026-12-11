@@ -2843,8 +2843,8 @@ class POPCENDatabase:
                 final_ean = final_ean.zfill(6)
 
             code_val = to_whole_number_str(d.get("code") or "").replace(".0", "").strip()
-            if code_val.isdigit() and len(code_val) < 6:
-                code_val = code_val.zfill(6)
+            if not (code_val.isdigit() and len(code_val) == 6):
+                code_val = ""  # the layer's feature-class code (1004 EA, 1003 barangay), not an EA code
 
             ea_type = str(d.get("ea_type") or "RETAINED").strip().upper()
             if "MERG" in ea_type:

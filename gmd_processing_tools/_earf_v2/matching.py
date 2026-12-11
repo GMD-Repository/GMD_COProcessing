@@ -65,7 +65,9 @@ def _gpkg_geocode(r):
 
 
 def _entry_code(entry):
-    c = str(entry.get("new_enumeration_area_code") or entry.get("new_ean") or entry.get("code")
+    code = str(entry.get("code") or "").strip().replace(".0", "")
+    code = code if len(code) == 6 and code.isdigit() else ""  # else a feature-class code such as 1004
+    c = str(entry.get("new_enumeration_area_code") or entry.get("new_ean") or code
             or entry.get("ean") or "").strip().replace(".0", "")
     return c.zfill(6) if c.isdigit() and len(c) < 6 else c
 
