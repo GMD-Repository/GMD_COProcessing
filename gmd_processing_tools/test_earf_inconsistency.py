@@ -1,5 +1,5 @@
 r"""
-[TEST] EARF Inconsistency Checks — checks the 2026 EA GeoPackage and the Preliminary EARF spreadsheet,
+[TEST] EARF Duplicate Checks — checks the 2026 EA GeoPackage and the Preliminary EARF spreadsheet,
 cross-checked against the 2024 POPCEN Estimated Number of Households worksheet, and writes the two
 "EA List of Inconsistencies" workbooks (GPKG and EARF).
 
@@ -44,7 +44,7 @@ Recount Households button (plan_hh_recount), optional, before Run Check: hh_coun
 The engine (everything above the "window" section) has no Qt code and can be run headless.
 """
 # Menu / panel entry (read by the GMD CO Processing plugin)
-TOOL_NAME = "[TEST] EARF Inconsistency Checks"
+TOOL_NAME = "[TEST] EARF Duplicate Checks"
 TOOL_GROUP = "[TEST] EA Post-Processing"
 TOOL_ICON = "icons/earf_inconsistency.svg"
 
@@ -1066,7 +1066,7 @@ def output_prefix(frames):
 
 # ═════════════════════════════ window ═════════════════════════════
 DIALOG_NAME = "EAListOfInconsistenciesTestDialog"
-DIALOG_TITLE = "[TEST] EARF Inconsistency Checks"
+DIALOG_TITLE = "[TEST] EARF Duplicate Checks"
 DIALOG_SUBTITLE = ("Checks the 2026 EA GeoPackage and the Preliminary EARF against the 2024 POPCEN Estimated "
                    "Number of Households, fixes what the Recommended Actions allow, and writes the two List of "
                    "Inconsistencies workbooks.")

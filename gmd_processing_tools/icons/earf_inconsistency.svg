@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
-  <!-- [TEST] EARF Inconsistency Checks: inconsistency list with a warning and a fix wrench -->
+  <!-- [TEST] EARF Duplicate Checks: inconsistency list with a warning and a fix wrench -->
   <rect x="2" y="2" width="20" height="20" rx="3" fill="#7c2d12"/>
   <path d="M4 5 H20 V8 H4 Z" fill="#fb923c"/>
   <path d="M4 10 H13 V12 H4 Z" fill="#fed7aa"/>

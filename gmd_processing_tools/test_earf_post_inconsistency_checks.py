@@ -1,4 +1,4 @@
-r"""[TEST] EARF Post Inconsistency Checks — runs the EARF inconsistency checks on the 2026 EA GeoPackage and
+r"""[TEST] EARF Inconsistency Checks — runs the EARF inconsistency checks on the 2026 EA GeoPackage and
 the three post-processing EARF sheets, cross-checked against the 2024 POPCEN worksheet (the Reconciliation
 Log sheet of the Final EARF), and writes one "EA List of Inconsistencies" workbook per input.
 
@@ -41,7 +41,7 @@ validation_ids ticked in the results table:
 The engine (everything above the "window" section) has no Qt code and can be run headless.
 """
 # Menu / panel entry (read by the GMD CO Processing plugin)
-TOOL_NAME = "[TEST] EARF Post Inconsistency Checks"
+TOOL_NAME = "[TEST] EARF Inconsistency Checks"
 TOOL_GROUP = "[TEST] EA Post-Processing"
 TOOL_ICON = "icons/earf_inconsistency.svg"
 
@@ -1091,7 +1091,7 @@ def output_prefix(frames):
 
 # ═════════════════════════════ window ═════════════════════════════
 DIALOG_NAME = "EARFPostInconsistencyChecksTestDialog"
-DIALOG_TITLE = "[TEST] EARF Post Inconsistency Checks"
+DIALOG_TITLE = "[TEST] EARF Inconsistency Checks"
 DIALOG_SUBTITLE = ("Checks the 2026 EA GeoPackage, the PCD EARF, the Final EARF and the MIS EARF against the "
                    "2024 POPCEN worksheet (Final EARF's Reconciliation Log), fixes what the Recommended "
                    "Actions allow, and writes one List of Inconsistencies workbook per input.")

@@ -4,7 +4,7 @@ Script: [`gmd_processing_tools/test_earf_post_counter_check.py`](../../gmd_proce
 Menu: **GMD CO Processing › [TEST] EA Post-Processing › [TEST] EARF Post Counter-Check**
 
 > **Test tool.** It reads the same four files as
-> [\[TEST\] EARF Post Inconsistency Checks](test_earf_post_inconsistency_checks.md), with the same readers.
+> [\[TEST\] EARF Inconsistency Checks](test_earf_post_inconsistency_checks.md), with the same readers.
 
 This tool counter-checks the post-processing files *before and after*. It compares the **initial** files in
 one folder with the **recent** files in another: every record, every field, and the GeoPackage geometry.
