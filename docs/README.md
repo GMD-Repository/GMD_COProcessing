@@ -13,7 +13,7 @@ to your data (the rules, thresholds and matching keys it uses).
 |------|--------|--------------|
 | [EA MBI Checker](tools/EA_topochecker.md) | `deprecated/EA_topochecker.py` | **Deprecated (hidden from menu).** Finds gaps and overlaps between EA polygons and counts the buildings inside each |
 | [National-Level MBI Checker](tools/national_mbi_checker.md) | `national_mbi_checker.py` | Finds gaps, overlaps and disputed areas between barangay polygons (up to national scale), with the MBI level of each pair |
-| [EA vs Barangay Check](tools/ea_versus_bgy.md) | `ea_versus_bgy.py` | Compares EAs with their barangay (or barangays / EAs with each other) and snaps the mismatches |
+| [EA vs Barangay Check](tools/ea_versus_bgy.md) | `ea_versus_bgy.py` | Compares EAs with their barangay (or barangays / EAs with each other), snaps the mismatches and recounts hh_count / bldg_count from building points |
 | [EA Change Check (Old vs New)](tools/ea_change_check.md) | `ea_change_check.py` | Compares old and new EA layers and lists what changed: EAs multiplied, decreased, removed or added, invalid / empty / multipart / duplicated geometries, invalid coordinates, area and attribute changes |
 | [MBI Coverage Selector](tools/mbi_coverage_selector.md) | `mbi_coverage_selector.py` | Counter-checks the remaining MBIs, chooses the covering barangay, then the covering EA, and writes the coverage status |
 | [EA Attribute Validator](tools/ea_attribute_validator.md) | `ea_attribute_validator.py` | Checks the attribute fields of loaded EA layers against the correct EA fields and lists the inconsistent fields in a scratch layer |
