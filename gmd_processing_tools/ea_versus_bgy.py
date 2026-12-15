@@ -1,7 +1,7 @@
 # =====================================================================================
 # EA vs Barangay Check (GMD CO Processing > EA Tools)
 # Timestamp : 2026-12-15 10:30 (Asia/Manila, UTC+08:00)
-# Version   : 1.12.2
+# Version   : 1.12.3
 #
 # Changelog (oldest to newest)
 #   1.0.0  Baseline as supplied: EA vs BGY / BGY vs BGY / EA vs EA checks, snapping of selected
@@ -150,6 +150,11 @@
 #   1.12.2 2026-12-15  Recount: EAs with an empty / unreadable geometry are no longer skipped silently. The
 #            Recount button first looks for them (new bad_geometry_eas()); if any, they are selected on their
 #            layers and a popup lists them: Set to 0 (default), Leave as they are, or Cancel.
+#   1.12.3 2026-12-15  Select Not Snapped no longer freezes the window with a thousand or more discrepancies.
+#            It selected row by row, and every row re-ran the list -> map update (all selected cells read,
+#            buttons checked, map flash). Now the rows are selected in one go and the update runs once;
+#            selected_rows() reads the selection ranges instead of every cell; more than MAX_FLASH (300)
+#            selected rows are not flashed on the map.
 # =====================================================================================
 r"""
 EA vs Barangay boundary check (QGIS), with three check modes chosen in the window:
@@ -3191,6 +3196,7 @@ HIGHLIGHT_COLOURS = {"cut": "#ff6d00", "delete": "#ff6d00", "add": "#d50000", "n
 BLINKS = 6           # on/off steps of 300 ms, then the outlines stay drawn
 REVIEW_BLINKS = 6    # Review Edited Vertices: markers blink 3 times (6 on/off steps of 300 ms), then vanish
 MAX_PREVIEWS = 50    # most "after snap" outlines drawn at once
+MAX_FLASH = 300      # most features flashed on the map when rows are selected (more: no flash)
 MIN_ZOOM_M = 55.0  # 55 m: zooming to a tiny piece (e.g. 1 sqm) still shows its surroundings
 
 NO_RESULTS = "No scan yet. Choose a check mode and tick the layers on the left, then click Scan."
@@ -3546,7 +3552,7 @@ def make_dialog_class():
     from qgis.core import QgsMapLayerProxyModel
     from qgis.gui import QgsMapLayerComboBox
     from qgis.PyQt import QtWidgets
-    from qgis.PyQt.QtCore import QEvent, QSize, Qt, QTimer, pyqtSignal
+    from qgis.PyQt.QtCore import QEvent, QItemSelection, QItemSelectionModel, QSize, Qt, QTimer, pyqtSignal
     from qgis.PyQt.QtGui import QBrush, QColor, QFont
 
     FID_ROLE = Qt.UserRole          # on the Issue cell: feature id in the Discrepancies layer
@@ -4957,19 +4963,40 @@ def make_dialog_class():
             self.update_buttons()
 
         def selected_rows(self):
-            return sorted({i.row() for i in self.table.selectedItems() if not self.table.isRowHidden(i.row())})
+            # read the selection ranges (one per block of rows), not every selected cell: with thousands
+            # of rows selectedItems() is rows x columns items and made each selection change slow
+            rows = set()
+            for rng in self.table.selectionModel().selection():
+                rows.update(range(rng.top(), rng.bottom() + 1))
+            return sorted(r for r in rows if not self.table.isRowHidden(r))
 
         def select_pending(self):
-            """Select every visible row that can still be snapped."""
-            self.table.clearSelection()
-            mode = self.table.selectionMode()
-            self.table.setSelectionMode(QtWidgets.QAbstractItemView.MultiSelection)
+            """Select every visible row that can still be snapped.
+
+            The rows are selected in one go (blocks of adjacent rows as ranges) with the selection signal
+            blocked, then the list -> map update runs once. Selecting row by row ran that update after
+            every row, which froze the window with a thousand or more discrepancies."""
+            model = self.table.model()
+            last_col = self.table.columnCount() - 1
+            selection, start = QItemSelection(), None
+            for r in range(self.table.rowCount() + 1):
+                hit = (r < self.table.rowCount() and not self.table.isRowHidden(r)
+                       and self.table.item(r, STATUS_COL).text() in snappable)
+                if hit and start is None:
+                    start = r
+                elif not hit and start is not None:
+                    selection.select(model.index(start, 0), model.index(r - 1, last_col))
+                    start = None
+            sel_model = self.table.selectionModel()
+            blocked = self.table.blockSignals(True)
+            sel_model.blockSignals(True)
             try:
-                for r in range(self.table.rowCount()):
-                    if not self.table.isRowHidden(r) and self.table.item(r, STATUS_COL).text() in snappable:
-                        self.table.selectRow(r)
+                sel_model.select(selection, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
             finally:
-                self.table.setSelectionMode(mode)
+                sel_model.blockSignals(False)
+                self.table.blockSignals(blocked)
+            self.table.viewport().update()
+            self.on_table_selection()
 
         def result_layer(self):
             return self.scan_result.layer if self.scan_result is not None else None
@@ -4981,7 +5008,8 @@ def make_dialog_class():
         def on_table_selection(self):
             self.update_buttons()
             layer, rows = self.result_layer(), self.selected_rows()
-            if layer is not None and rows and self.iface is not None:
+            # flashing thousands of features at once stalls the map: only flash a smaller selection
+            if layer is not None and rows and len(rows) <= MAX_FLASH and self.iface is not None:
                 self.iface.mapCanvas().flashFeatureIds(layer, self.fids_for_rows(rows))
 
         # ----------------------------------------------------------- zoom
