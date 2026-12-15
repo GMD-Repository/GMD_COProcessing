@@ -633,6 +633,21 @@ def export_matched_records_to_gpkg(
         seen_src_keys: Set[str] = set()
         num_loaded_sources = 0
         crs_locked = False
+        def _source_matches_target_pppmm(name_low: str, lyr_low: str = "") -> bool:
+            if not target_pppmm:
+                return True
+            if target_source_files and name_low in target_source_files:
+                return True
+            if target_pppmm in name_low or (lyr_low and target_pppmm in lyr_low):
+                return True
+            if target_source_files:
+                return False
+            # Even when target_source_files is empty, skip files explicitly tagged with another 5-digit pppmm
+            m_other = re.search(r'(?:^|[^0-9])(\d{5})(?:[_\-\s.]|$)', name_low)
+            if m_other and m_other.group(1) != target_pppmm:
+                return False
+            return True
+
         for s_idx, src in enumerate(geometry_sources):
             if progress_callback:
                 progress_callback(int((s_idx / max(len(geometry_sources), 1)) * 30), "Reading input geometry sources...")
@@ -640,15 +655,10 @@ def export_matched_records_to_gpkg(
             src_layers: List[QgsVectorLayer] = []
             if isinstance(src, QgsVectorLayer):
                 if src.isValid() and src.geometryType() == QgsWkbTypes.PolygonGeometry:
-                    if target_pppmm and target_source_files:
-                        src_path_low = os.path.basename(src.source().split("|")[0]).lower()
-                        lyr_name_low = src.name().lower()
-                        if (
-                            src_path_low not in target_source_files
-                            and target_pppmm not in src_path_low
-                            and target_pppmm not in lyr_name_low
-                        ):
-                            continue
+                    src_path_low = os.path.basename(src.source().split("|")[0]).lower()
+                    lyr_name_low = src.name().lower()
+                    if not _source_matches_target_pppmm(src_path_low, lyr_name_low):
+                        continue
                     s_key = f"lyr:{src.id()}"
                     if s_key not in seen_src_keys:
                         seen_src_keys.add(s_key)
@@ -656,14 +666,13 @@ def export_matched_records_to_gpkg(
             elif isinstance(src, str) and src.strip():
                 raw_path = src.strip()
                 base_fpath = raw_path.split("|")[0]
+                bname_low = os.path.basename(base_fpath).lower()
+                if not _source_matches_target_pppmm(bname_low):
+                    continue
                 s_key = f"path:{os.path.normcase(os.path.abspath(base_fpath))}|{raw_path}"
                 if s_key in seen_src_keys:
                     continue
                 seen_src_keys.add(s_key)
-                if target_pppmm and target_source_files:
-                    bname_low = os.path.basename(base_fpath).lower()
-                    if bname_low not in target_source_files and target_pppmm not in bname_low:
-                        continue
                 if os.path.exists(base_fpath):
                     if "|layername=" in raw_path:
                         tbl = raw_path.split("|layername=")[1].split("|")[0]
@@ -791,6 +800,12 @@ def export_matched_records_to_gpkg(
                             orig_attrs_by_bgy_ean[k] = attrs
                         if k not in gpkg_counts_by_bgy_ean and (f_hh is not None or f_bldg is not None):
                             gpkg_counts_by_bgy_ean[k] = (f_hh, f_bldg)
+
+    # Do not create or overwrite an output GeoPackage when no input geometries exist
+    if not raw_polygons and not geom_by_gc and not geom_by_bgy_ean:
+        if progress_callback:
+            progress_callback(100, "Skipped GeoPackage export: no matching input geometries found.")
+        return 0, 0
 
     # 4. Construct output fields
     fields = QgsFields()
@@ -1302,6 +1317,18 @@ def export_matched_records_to_gpkg(
             writer.addFeature(feat)
 
     del writer
+
+    if features_with_geom == 0:
+        for ext in ("", "-wal", "-shm"):
+            p = out_gpkg_path + ext
+            if os.path.exists(p):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+        if progress_callback:
+            progress_callback(100, "Skipped GeoPackage export: 0 features matched geometry.")
+        return 0, 0
 
     if progress_callback:
         progress_callback(100, f"Export complete: {features_with_geom:,} GeoPackage features retained.")

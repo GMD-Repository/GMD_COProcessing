@@ -1803,7 +1803,27 @@ class DeliverablesExportWorker(QThread):
         total_features = 0
         use_parallel_excel = total_tasks > 1
         cpu_total = os.cpu_count() or 20
-        max_workers = min(max(10, cpu_total // 2), cpu_total)
+        max_workers = min(max(16, cpu_total - 4), cpu_total)
+        # Pre-index geometry_sources by 5-digit <pppmm> once for O(1) lookup per municipality
+        _geom_by_pppmm = collections.defaultdict(list)
+        _geom_unprefixed = []
+        _geom_index_ready = False
+        _raw_geom_ref = None
+        if self.tasks:
+            _first_gs = self.tasks[0].get("geometry_sources")
+            if _first_gs:
+                _raw_geom_ref = _first_gs
+                for _gsrc in _first_gs:
+                    if isinstance(_gsrc, str) and _gsrc.strip():
+                        _bn = os.path.basename(_gsrc.strip().split("|")[0]).lower()
+                        _m5 = re.search(r'(?:^|[^0-9])(\d{5})(?:[_\-\s.]|$)', _bn)
+                        if _m5:
+                            _geom_by_pppmm[_m5.group(1)].append(_gsrc)
+                        else:
+                            _geom_unprefixed.append(_gsrc)
+                    else:
+                        _geom_unprefixed.append(_gsrc)
+                _geom_index_ready = True
         excel_pool = None
         is_multiprocess_pool = False
         if use_parallel_excel:
@@ -1962,13 +1982,18 @@ class DeliverablesExportWorker(QThread):
                             max(base_pct, 1),
                             f"[{t_idx+1}/{total_tasks}] Exporting {m_name} ({c_code}): Generating GeoPackage..."
                         )
+                        if _geom_index_ready and geometry_sources is _raw_geom_ref and c_code:
+                            _c5 = str(c_code).strip()[:5]
+                            task_geom_sources = _geom_by_pppmm.get(_c5, []) + _geom_unprefixed
+                        else:
+                            task_geom_sources = geometry_sources
                         cnt, geom_cnt = self.db.export_matched_to_gpkg(
                             out_gpkg_path=out_gpkg,
                             search=search,
                             status=status,
                             ea_lifecycle=ea_lifecycle,
                             city_mun=c_code,
-                            geometry_sources=geometry_sources,
+                            geometry_sources=task_geom_sources,
                             layer_name=layer_name,
                             progress_callback=_gpkg_cb,
                         )
@@ -2646,6 +2671,14 @@ class COProcessingDialog(QDialog):
         self.btn_match_browse_export.clicked.connect(self._browse_match_export_dir)
         export_bar.addWidget(self.btn_match_browse_export)
 
+        self.btn_create_folder_structure = QPushButton("Create Folder Structure")
+        self.btn_create_folder_structure.setObjectName("secondaryBtn")
+        self.btn_create_folder_structure.setToolTip(
+            "Create the standard PSA Region / Province / City-Municipality folder structure inside a target root directory"
+        )
+        self.btn_create_folder_structure.clicked.connect(self._create_final_folder_structure)
+        export_bar.addWidget(self.btn_create_folder_structure)
+
         self.btn_export_match_gpkg = QPushButton("Export final data")
         self.btn_export_match_gpkg.setObjectName("primaryBtn")
         self.btn_export_match_gpkg.setToolTip("Export final deliverables (GeoPackage and Excel) using the standard attribute schema")
@@ -3276,17 +3309,27 @@ class COProcessingDialog(QDialog):
                 for _, r in self.gpkg_df.iterrows():
                     _add_gpkg_row(r.to_dict())
 
-            # Determine uploaded citymuns: only the citymun that has already uploaded in the db should appear and process
+            # Determine uploaded citymuns: include regular municipalities and HUCs/NCR cities
+            # (which have mun_code == '00' but valid non-zero barangay codes gc[5:8] != '000'),
+            # while excluding province-level summary rows (mun == '00' and brgy == '000').
+            def _is_valid_citymun_geocode(gc_val: str) -> bool:
+                s = str(gc_val or "").strip()
+                if len(s) < 5 or s[:5] == "00000":
+                    return False
+                if not s[:5].endswith("00"):
+                    return True
+                return len(s) >= 8 and s[5:8] != "000"
+
             uploaded_citymun_codes = set()
             for gc in earf_list_dict.keys():
-                if len(gc) >= 5 and not gc[:5].endswith("00"):
+                if _is_valid_citymun_geocode(gc):
                     uploaded_citymun_codes.add(gc[:5])
             for gc in gpkg_list_dict.keys():
-                if len(gc) >= 5 and not gc[:5].endswith("00"):
+                if _is_valid_citymun_geocode(gc):
                     uploaded_citymun_codes.add(gc[:5])
             if not self.popcen_df.empty:
                 for gc in self.popcen_df["geocode"].astype(str):
-                    if len(gc) >= 5 and not gc[:5].endswith("00"):
+                    if _is_valid_citymun_geocode(gc):
                         uploaded_citymun_codes.add(gc[:5])
 
             # 3. Fetch POPCEN only for the uploaded citymuns
@@ -3796,6 +3839,68 @@ class COProcessingDialog(QDialog):
             self.txt_match_export_dir.setText(folder)
             self._update_export_dir_for_current_citymun()
 
+    def _create_final_folder_structure(self):
+        """Creates the standard PSA Region / Province / City-Municipality folder structure in a chosen root folder."""
+        curr_dir = self.txt_match_export_dir.text().strip() or getattr(self, "_final_export_root_dir", None) or DEFAULT_FINAL_EXPORT_ROOT
+        if not curr_dir or not os.path.exists(curr_dir):
+            curr_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
+
+        target_root = QFileDialog.getExistingDirectory(
+            self,
+            "Select Target Root Folder for PSA Folder Structure",
+            curr_dir,
+            QFileDialog.ShowDirsOnly | QFileDialog.DontResolveSymlinks,
+        )
+        if not target_root:
+            return
+
+        try:
+            structure = self.db.get_canonical_folder_structure()
+            n_reg = len(structure)
+            n_prov = sum(len(provs) for provs in structure.values())
+            n_mun = sum(len(muns) for provs in structure.values() for muns in provs.values())
+        except Exception as e:
+            QMessageBox.critical(self, "Template Error", f"Failed to load folder structure template:\n{e}")
+            return
+
+        reply = QMessageBox.question(
+            self,
+            "Create Folder Structure",
+            f"Create the standard PSA folder structure inside:\n{target_root}\n\n"
+            f"  • Regions: {n_reg}\n"
+            f"  • Provinces / NCR Districts / SGA: {n_prov}\n"
+            f"  • Cities / Municipalities: {n_mun:,}\n\n"
+            "Any existing folders and files inside this directory will be kept untouched.\n\n"
+            "Proceed?",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.Yes,
+        )
+        if reply != QMessageBox.Yes:
+            return
+
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            summary = self.db.create_canonical_folder_structure(target_root)
+        except Exception as e:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.critical(self, "Folder Creation Error", f"Failed to create folder structure:\n{e}")
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+
+        self._final_export_root_dir = target_root
+        self.txt_match_export_dir.setText(target_root)
+        self._update_export_dir_for_current_citymun()
+
+        QMessageBox.information(
+            self,
+            "Folder Structure Ready",
+            f"Folder structure created in:\n{target_root}\n\n"
+            f"  • Newly created folders: {summary['created']:,}\n"
+            f"  • Already existing folders: {summary['existing']:,}\n"
+            f"  • Total template: {summary['regions']} regions, {summary['provinces']} provinces/districts, {summary['citymuns']:,} cities/municipalities.",
+        )
+
     def _search_export_folder_directory(self):
         """Interactive folder directory search dialog that scans and filters directories in real time."""
         root_dir = getattr(self, "_final_export_root_dir", None) or DEFAULT_FINAL_EXPORT_ROOT
@@ -4165,46 +4270,59 @@ class COProcessingDialog(QDialog):
             else:
                 root_dir = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
 
-        # Gather geometry sources from preview inputs and active layers (as string paths)
-        geom_sources = []
+        # Gather geometry sources from Subtab 3 inputs and open project layers (as string paths)
+        folder_srcs = []
         if hasattr(self, "txt_gpkg_preview_layers") and self.txt_gpkg_preview_layers.text().strip():
-            geom_sources.extend(resolve_gpkg_sources(self.txt_gpkg_preview_layers.text().strip()))
+            folder_srcs.extend(resolve_gpkg_sources(self.txt_gpkg_preview_layers.text().strip()))
         if hasattr(self, "txt_gpkg_layers") and self.txt_gpkg_layers.text().strip():
-            geom_sources.extend(resolve_gpkg_sources(self.txt_gpkg_layers.text().strip()))
-        if hasattr(self, "txt_gpkg_folder") and self.txt_gpkg_folder.text().strip():
-            folder_srcs = find_gpkg_files_in_folder(self.txt_gpkg_folder.text().strip(), recursive=True)
-            geom_sources.extend(folder_srcs)
+            folder_srcs.extend(resolve_gpkg_sources(self.txt_gpkg_layers.text().strip()))
+        cur_gpkg_dir = self.txt_gpkg_folder.text().strip() if hasattr(self, "txt_gpkg_folder") else ""
+        if cur_gpkg_dir and os.path.isdir(cur_gpkg_dir):
+            folder_srcs.extend(find_gpkg_files_in_folder(cur_gpkg_dir, recursive=True))
 
-        # Also check open project polygon layers
+        canvas_srcs = []
         try:
             for l in QgsProject.instance().mapLayers().values():
                 if isinstance(l, QgsVectorLayer) and is_polygon_layer(l):
                     src = l.source()
                     if src:
-                        geom_sources.append(src)
+                        canvas_srcs.append(src)
         except Exception:
             pass
 
-        if exp_gpkg and not geom_sources:
-            cur_gpkg_dir = self.txt_gpkg_folder.text().strip() if hasattr(self, "txt_gpkg_folder") else ""
+        geom_sources = list(folder_srcs) + list(canvas_srcs)
+
+        if exp_gpkg and not folder_srcs:
+            folder_status = (
+                "does not exist" if (cur_gpkg_dir and not os.path.isdir(cur_gpkg_dir))
+                else "contains 0 .gpkg files"
+            )
+            canvas_note = (
+                f"\nNote: {len(canvas_srcs)} open map layer(s) were detected in QGIS, which only cover those specific layer(s)."
+                if canvas_srcs else ""
+            )
             reply_src = QMessageBox.warning(
                 self,
-                "No GeoPackage Geometry Sources Found",
-                f"No input .gpkg files were found in the Subtab 3 GeoPackage folder:\n{cur_gpkg_dir or '(empty)'}\n\n"
-                "Exporting without input GeoPackages will produce empty (0-feature) .gpkg files.\n\n"
+                "Subtab 3 GeoPackage Folder Missing or Empty",
+                f"The Subtab 3 GeoPackage source folder {folder_status}:\n{cur_gpkg_dir or '(empty)'}{canvas_note}\n\n"
+                "Without input .gpkg files, municipalities without matching geometries will be skipped.\n\n"
                 "Would you like to select the Subtab 3 GeoPackage source folder now?",
-                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel,
                 QMessageBox.Yes,
             )
+            if reply_src == QMessageBox.Cancel:
+                return
             if reply_src == QMessageBox.Yes:
+                start_dir = cur_gpkg_dir if (cur_gpkg_dir and os.path.isdir(cur_gpkg_dir)) else DEFAULT_GPKG_ROOT
                 chosen_gpkg_dir = QFileDialog.getExistingDirectory(
-                    self, "Select Subtab 3 GeoPackage Source Folder", cur_gpkg_dir or DEFAULT_GPKG_ROOT
+                    self, "Select Subtab 3 GeoPackage Source Folder", start_dir
                 )
-                if chosen_gpkg_dir and os.path.exists(chosen_gpkg_dir):
+                if chosen_gpkg_dir and os.path.isdir(chosen_gpkg_dir):
                     if hasattr(self, "txt_gpkg_folder"):
                         self.txt_gpkg_folder.setText(chosen_gpkg_dir)
                     self._save_gpkg_source_dir(chosen_gpkg_dir)
-                    geom_sources.extend(find_gpkg_files_in_folder(chosen_gpkg_dir, recursive=True))
+                    folder_srcs = find_gpkg_files_in_folder(chosen_gpkg_dir, recursive=True)
+                    geom_sources = list(folder_srcs) + list(canvas_srcs)
             if not geom_sources:
                 return
 

@@ -6024,7 +6024,31 @@ class POPCENDatabase:
         mun_name = hier.get("city_mun", "")
         prov_name = hier.get("province", "")
         reg_name = hier.get("region", "")
+        reg_code = str(hier.get("region_code", "") or "").strip().zfill(2) if hier.get("region_code") else ""
         pppmm = str(city_mun_code)[:5] if len(str(city_mun_code)) >= 5 else str(city_mun_code)
+        if not reg_name and reg_code:
+            _REG_CODE_MAP = {
+                "01": "Region I (Ilocos Region)",
+                "02": "Region II (Cagayan Valley)",
+                "03": "Region III (Central Luzon)",
+                "04": "Region IV-A (CALABARZON)",
+                "05": "Region V (Bicol Region)",
+                "06": "Region VI (Western Visayas)",
+                "07": "Region VII (Central Visayas)",
+                "08": "Region VIII (Eastern Visayas)",
+                "09": "Region IX (Zamboanga Peninsula)",
+                "10": "Region X (Northern Mindanao)",
+                "11": "Region XI (Davao Region)",
+                "12": "Region XII (SOCCSKSARGEN)",
+                "13": "National Capital Region (NCR)",
+                "14": "Cordillera Administrative Region (CAR)",
+                "16": "Region XIII (Caraga)",
+                "17": "MIMAROPA Region",
+                "18": "Negros Islands Region (NIR)",
+                "19": "Bangsamoro Autonomous Region in Muslim Mindanao (BARMM)",
+            }
+            reg_name = _REG_CODE_MAP.get(reg_code, "")
+        is_ncr = (reg_code == "13") or ("ncr" in reg_name.lower()) or ("national capital" in reg_name.lower()) or ("manila" in prov_name.lower())
 
         def _norm_mun_exact(s: str) -> str:
             txt = str(s or "").strip().lower()
@@ -6099,7 +6123,8 @@ class POPCENDatabase:
 
             if score > 0:
                 if prov_name and parent_name:
-                    if _match_hier_names(parent_name, prov_name):
+                    parent_is_ncr_district = is_ncr and bool(re.match(r"^ncr(\s+[ivx\d]+)?$", parent_name.strip().lower()))
+                    if _match_hier_names(parent_name, prov_name) or parent_is_ncr_district:
                         score += 40
                     elif not is_unique_exact and not (reg_name and _match_hier_names(parent_name, reg_name)):
                         score -= 80
@@ -6133,6 +6158,74 @@ class POPCENDatabase:
 
         matched = self.find_subfolder_for_citymun(root_dir, city_mun_code, hier)
         return matched, hier
+
+    @staticmethod
+    def get_canonical_folder_structure() -> Dict[str, Dict[str, List[str]]]:
+        """Loads the canonical PSA Region / Province / City-Municipality folder structure JSON."""
+        import json
+        json_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "data",
+            "final_export_folder_structure.json",
+        )
+        if not os.path.isfile(json_path):
+            raise FileNotFoundError(f"Canonical folder structure template not found: {json_path}")
+        with open(json_path, "r", encoding="utf-8") as f:
+            return json.load(f)
+
+    def create_canonical_folder_structure(self, target_root: str) -> Dict[str, int]:
+        """
+        Creates the complete canonical PSA Region / Province / City-Municipality
+        folder structure inside `target_root`, preserving any existing folders/files.
+        Returns summary counts of regions, provinces, city/muns, newly created, and already existing folders.
+        """
+        if not target_root:
+            raise ValueError("Target root directory is empty.")
+
+        structure = self.get_canonical_folder_structure()
+        os.makedirs(target_root, exist_ok=True)
+
+        regions_total = 0
+        provinces_total = 0
+        citymuns_total = 0
+        created_count = 0
+        existing_count = 0
+
+        for reg_name, prov_map in structure.items():
+            regions_total += 1
+            reg_path = os.path.join(target_root, reg_name)
+            if not os.path.isdir(reg_path):
+                os.makedirs(reg_path, exist_ok=True)
+                created_count += 1
+            else:
+                existing_count += 1
+
+            for prov_name, mun_list in prov_map.items():
+                provinces_total += 1
+                prov_path = os.path.join(reg_path, prov_name)
+                if not os.path.isdir(prov_path):
+                    os.makedirs(prov_path, exist_ok=True)
+                    created_count += 1
+                else:
+                    existing_count += 1
+
+                for mun_name in mun_list:
+                    citymuns_total += 1
+                    mun_path = os.path.join(prov_path, mun_name)
+                    if not os.path.isdir(mun_path):
+                        os.makedirs(mun_path, exist_ok=True)
+                        created_count += 1
+                    else:
+                        existing_count += 1
+
+        self._root_subfolders_tree_cache = None
+        return {
+            "regions": regions_total,
+            "provinces": provinces_total,
+            "citymuns": citymuns_total,
+            "created": created_count,
+            "existing": existing_count,
+        }
 
     def query_matched_records(
         self,

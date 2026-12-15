@@ -853,11 +853,20 @@ class CoProcessingEarfMatch(QgsProcessingAlgorithm):
         # and must never be purged by non_ea_geocodes. POPCEN non-EA levels were already excluded.
 
         # Restrict POPCEN to the uploaded citymuns present in EARF and GPKG
+        # (including HUCs/NCR cities where mun_code == '00' and barangay_code != '000')
+        def _is_valid_cm_gc(gc_val) -> bool:
+            s = str(gc_val or "").strip()
+            if len(s) < 5 or s[:5] == "00000":
+                return False
+            if not s[:5].endswith("00"):
+                return True
+            return len(s) >= 8 and s[5:8] != "000"
+
         uploaded_cm_set = set()
         if not gpkg_df.empty and "geocode" in gpkg_df.columns:
-            uploaded_cm_set |= {str(g)[:5] for g in gpkg_df["geocode"].dropna() if len(str(g)) >= 5 and not str(g)[:5].endswith("00")}
+            uploaded_cm_set |= {str(g).strip()[:5] for g in gpkg_df["geocode"].dropna() if _is_valid_cm_gc(g)}
         if not earf_df.empty and "geocode" in earf_df.columns:
-            uploaded_cm_set |= {str(g)[:5] for g in earf_df["geocode"].dropna() if len(str(g)) >= 5 and not str(g)[:5].endswith("00")}
+            uploaded_cm_set |= {str(g).strip()[:5] for g in earf_df["geocode"].dropna() if _is_valid_cm_gc(g)}
         if uploaded_cm_set:
             popcen_df = popcen_df[popcen_df["geocode"].astype(str).str[:5].isin(uploaded_cm_set)].copy()
             feedback.pushInfo(f"POPCEN restricted to {len(uploaded_cm_set)} uploaded city/municipalities ({len(popcen_df)} EAs).")
