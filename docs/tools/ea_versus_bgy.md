@@ -100,7 +100,11 @@ respected):
 | `hh_count` | The sum of their household count (`est_hhcount`; also accepted: `est_hh_count`, `est_hh`, `hhcount`, `hh_count`), rounded up (168.963 → 169) |
 
 - A point on the line between two EAs is counted once, in the first EA found.
-- EAs with no building point are left as they are; the Log counts them and the points that fall in no EA.
+- An EA with no building point inside gets `hh_count` = 0 and `bldg_count` = 0.
+- An EA with an empty or unreadable geometry has no boundary to count in. Before recounting, a popup lists
+  them (they are also selected on their layers): **Set to 0** (default), **Leave as they are** (fix the
+  geometry and recount later) or **Cancel**. The Log lists them with the choice made, and counts the points
+  that fall in no EA.
 - Building points in another CRS are transformed to the EA layer's CRS.
 - If the points have no household field, only `bldg_count` is recounted. A field the EA layer does not
   have is skipped (the Log says which); no field is added.

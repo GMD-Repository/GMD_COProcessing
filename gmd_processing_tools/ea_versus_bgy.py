@@ -1,7 +1,7 @@
 # =====================================================================================
 # EA vs Barangay Check (GMD CO Processing > EA Tools)
 # Timestamp : 2026-12-15 10:30 (Asia/Manila, UTC+08:00)
-# Version   : 1.12.0
+# Version   : 1.12.2
 #
 # Changelog (oldest to newest)
 #   1.0.0  Baseline as supplied: EA vs BGY / BGY vs BGY / EA vs EA checks, snapping of selected
@@ -143,8 +143,13 @@
 #   1.12.0 2026-12-15  Recount Households in the Snap panel, beside Review Edited Vertices (Building points
 #            dropdown + "Recount hh_count / bldg_count" button; the panel is no longer greyed out before a scan), new recount_households()): for every EA of the ticked EA layers, bldg_count = the building
 #            points inside its current boundary and hh_count = the sum of their est_hhcount, rounded up. A point
-#            on the line between two EAs counts once; EAs with no point are left as they are. One undoable edit
+#            on the line between two EAs counts once; EAs with no point were left as they are. One undoable edit
 #            command per layer, left unsaved. Points in another CRS are transformed to the EA layer's.
+#   1.12.1 2026-12-15  Recount: an EA with no building point inside is set to hh_count = 0 and bldg_count = 0
+#            (before: left as it was). An EA with an empty / unreadable geometry is still skipped.
+#   1.12.2 2026-12-15  Recount: EAs with an empty / unreadable geometry are no longer skipped silently. The
+#            Recount button first looks for them (new bad_geometry_eas()); if any, they are selected on their
+#            layers and a popup lists them: Set to 0 (default), Leave as they are, or Cancel.
 # =====================================================================================
 r"""
 EA vs Barangay boundary check (QGIS), with three check modes chosen in the window:
@@ -2798,7 +2803,28 @@ def _same_count(old, new):
         return False
 
 
-def recount_households(ea_layers, point_layers, log=print):
+def _ea_shape(g):
+    """The EA geometry as a valid shapely shape, or None when it is empty or cannot be read."""
+    try:
+        return (shapely.make_valid(shapely.from_wkb(bytes(g.asWkb())))
+                if g is not None and not g.isEmpty() else None)
+    except Exception:  # noqa: BLE001 - an unreadable shape
+        return None
+
+
+def bad_geometry_eas(ea_layers):
+    """[(layer, fid, geocode)] of the EAs with an empty or unreadable geometry (no boundary to count in)."""
+    out = []
+    for el in ea_layers:
+        gi = next((el.fields().lookupField(c) for c in EA_FIELDS["ea_geocode"]
+                   if el.fields().lookupField(c) >= 0), -1)
+        for f in el.getFeatures():
+            if _ea_shape(f.geometry()) is None:
+                out.append((el, f.id(), str(f.attribute(gi)) if gi >= 0 else ""))
+    return out
+
+
+def recount_households(ea_layers, point_layers, log=print, zero_bad=True):
     """
     Recount hh_count and bldg_count of every EA of ea_layers from the building points of point_layers,
     using the EAs' current boundaries (unsaved edits included; layer filters are respected).
@@ -2806,8 +2832,9 @@ def recount_households(ea_layers, point_layers, log=print):
       bldg_count = number of building points inside the EA
       hh_count   = sum of the points' household count (est_hhcount), rounded up (168.963 -> 169)
 
-    A point on the line between two EAs is counted once (in the first EA found). EAs with no building
-    point are left as they are. The changes are one undoable edit command per layer ("Recount Households"),
+    A point on the line between two EAs is counted once (in the first EA found). An EA with no building
+    point inside gets 0 for both; one with an empty / unreadable geometry gets 0 too when zero_bad, else
+    it is left as it is (the dialog asks first, see bad_geometry_eas()). The changes are one undoable edit command per layer ("Recount Households"),
     left unsaved in edit mode. Returns {layer name: number of EAs changed}.
     """
     import math
@@ -2876,13 +2903,7 @@ def recount_households(ea_layers, point_layers, log=print):
 
         feats = [(f.id(), f.attribute(hh_i) if hh_i >= 0 else None, f.attribute(bl_i) if bl_i >= 0 else None,
                   f.geometry()) for f in el.getFeatures()]
-        geoms = []
-        for _, _, _, g in feats:
-            try:
-                geoms.append(shapely.make_valid(shapely.from_wkb(bytes(g.asWkb())))
-                             if g is not None and not g.isEmpty() else None)
-            except Exception:  # noqa: BLE001 - an unreadable shape counts no point
-                geoms.append(None)
+        geoms = [_ea_shape(g) for _, _, _, g in feats]
         counts = {}   # feature index -> [points, households]
         if len(arr):
             ok = [i for i, g in enumerate(geoms) if g is not None]
@@ -2899,14 +2920,16 @@ def recount_households(ea_layers, point_layers, log=print):
 
         edits = []
         for i, (fid, old_hh, old_bl, _) in enumerate(feats):
-            if i not in counts:
+            if geoms[i] is None and not zero_bad:   # no boundary to count in: left as it is (user's choice)
                 continue
-            n_bldg, n_hh = counts[i][0], math.ceil(round(counts[i][1], 6))
+            n_bldg, n_hh_raw = counts.get(i, (0, 0.0))   # no building point inside -> 0
+            n_hh = math.ceil(round(n_hh_raw, 6))
             if bl_i >= 0 and not _same_count(old_bl, n_bldg):
                 edits.append((fid, bl_i, _field_value(fields.at(bl_i), n_bldg)))
             if hh_i >= 0 and not _same_count(old_hh, n_hh):
                 edits.append((fid, hh_i, _field_value(fields.at(hh_i), n_hh)))
-        empty = len(feats) - len(counts)
+        empty = sum(1 for i, g in enumerate(geoms) if g is not None and i not in counts)
+        no_geom = sum(1 for g in geoms if g is None)
         if edits:
             if not el.isEditable() and not el.startEditing():
                 log(f"  '{el.name()}': cannot be edited (read-only?), nothing changed.")
@@ -2925,7 +2948,9 @@ def recount_households(ea_layers, point_layers, log=print):
         log(f"  '{el.name()}': {len(feats):,} EA(s), {n_changed:,} changed"
             f" ({sum(1 for _, i, _ in edits if i == hh_i):,} {EA_HH_FIELD},"
             f" {sum(1 for _, i, _ in edits if i == bl_i):,} {EA_BLDG_FIELD})"
-            + (f", {empty:,} with no building point left as they are" if empty else "") + ".")
+            + (f", {empty:,} with no building point (set to 0)" if empty else "")
+            + (f", {no_geom:,} with no geometry {'set to 0' if zero_bad else 'left as they are'}"
+               if no_geom else "") + ".")
         missing = [n for n, i in ((EA_HH_FIELD, hh_i if hh_found else 0), (EA_BLDG_FIELD, bl_i)) if i < 0]
         if missing:
             log(f"    No {' / '.join(missing)} field in this layer: not recounted.")
@@ -3408,8 +3433,10 @@ HELP_HTML = f"""
                                         "EA's current boundary, <code>bldg_count</code> = the number of building "
                                         "points inside it and <code>hh_count</code> = the sum of their "
                                         "<code>est_hhcount</code>, rounded up (168.963 &rarr; 169). A point on "
-                                        "the line between two EAs is counted once. EAs with no building point "
-                                        "are left as they are. Works in EA vs BGY and EA vs EA, with or without "
+                                        "the line between two EAs is counted once. An EA with no building point "
+                                        "inside gets 0 for both. If an EA has an empty or unreadable geometry, a "
+                                        "popup lists them (selected on the map): <b>Set to 0</b>, <b>Leave as "
+                                        "they are</b> or <b>Cancel</b>. Works in EA vs BGY and EA vs EA, with or without "
                                         "a scan. Unsaved edits (Edit &gt; Undo takes them back). Recount "
                                         "<i>after</i> snapping: Undo Last Snap is refused for the snaps before "
                                         "a recount. Points without an <code>est_hhcount</code> field count in "
@@ -3954,8 +3981,8 @@ def make_dialog_class():
                 f"Set, for every EA of the ticked EA layers, from the chosen building points inside its current boundary:\n"
                 f"  {EA_BLDG_FIELD} = number of building points\n"
                 f"  {EA_HH_FIELD}   = sum of their household count (est_hhcount), rounded up\n"
-                "A point on the line between two EAs is counted once. EAs with no building point are left as\n"
-                "they are. No scan needed. Unsaved edits (Edit > Undo takes them back). Recount after snapping:\n"
+                "A point on the line between two EAs is counted once. An EA with no building point inside\n"
+                "gets 0 for both. No scan needed. Unsaved edits (Edit > Undo takes them back). Recount after snapping:\n"
                 "Undo Last Snap is refused for the snaps before a recount.")
             self.recount_btn.clicked.connect(self.recount)
             brow.addWidget(bldg_label)
@@ -5152,12 +5179,44 @@ def make_dialog_class():
             if self.running or not self._recount_ok:
                 return
             eas, pts = self.target.layers(), [self.bldg.currentLayer()]
+            zero_bad = True
+            bad = bad_geometry_eas(eas)
+            if bad:
+                by_layer = {}
+                for lyr, fid, _ in bad:
+                    by_layer.setdefault(lyr, []).append(fid)
+                for lyr, fids in by_layer.items():   # selected, so they are easy to find
+                    lyr.selectByIds(fids)
+                shown = "\n".join(f"  {lyr.name()}: fid {fid}" + (f"  ({code})" if code else "")
+                                   for lyr, fid, code in bad[:20])
+                more = f"\n  ... and {len(bad) - 20:,} more" if len(bad) > 20 else ""
+                box = QtWidgets.QMessageBox(self)
+                box.setIcon(QtWidgets.QMessageBox.Warning)
+                box.setWindowTitle("Recount Households")
+                box.setText(f"{len(bad):,} EA(s) have an empty or unreadable geometry, so no building point "
+                            "can be counted in them. They are selected on their layers.")
+                box.setInformativeText(f"{shown}{more}\n\nSet their {EA_HH_FIELD} and {EA_BLDG_FIELD} to 0, "
+                                       "or leave them as they are (fix their geometry and recount later)?")
+                zero = box.addButton("Set to 0", QtWidgets.QMessageBox.AcceptRole)
+                leave = box.addButton("Leave as they are", QtWidgets.QMessageBox.DestructiveRole)
+                box.addButton(QtWidgets.QMessageBox.Cancel)
+                box.setDefaultButton(zero)
+                box.exec_()
+                if box.clickedButton() not in (zero, leave):
+                    self.log("Recount cancelled: fix the geometry of the selected EAs, then recount.")
+                    return
+                zero_bad = box.clickedButton() is zero
             self.log("-" * 50)
+            if bad:
+                self.log(f"{len(bad):,} EA(s) with an empty / unreadable geometry (selected on their layers): "
+                         + ("set to 0." if zero_bad else "left as they are."))
+                for lyr, fid, code in bad:
+                    self.log(f"  {lyr.name()}: fid {fid}" + (f" ({code})" if code else ""))
             self.log(f"Recounting {EA_HH_FIELD} / {EA_BLDG_FIELD} of {len(eas)} EA layer(s) from "
                      f"'{pts[0].name()}'...")
             self.set_busy(True)
             try:
-                changed = recount_households(eas, pts, self.log)
+                changed = recount_households(eas, pts, self.log, zero_bad)
             except Exception as e:  # noqa: BLE001 - report every failure in the log
                 self.log(traceback.format_exc().rstrip())
                 self.log(f"Recount FAILED: {e}. Check the layers; Edit > Undo takes back what was changed.")
