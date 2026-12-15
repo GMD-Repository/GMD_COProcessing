@@ -83,11 +83,11 @@ class GMDCOProcessingPlugin:
         self.mbi_coverage_action.triggered.connect(
             lambda: self._open_script_file("mbi_coverage_selector.py"))
 
-        # Dedicated action for [TEST] EARF Inconsistency Checks (toolbar button)
-        self.earf_incons_action = QAction(earf_inconsistency_icon(), "[TEST] EARF Inconsistency Checks",
+        # Dedicated action for [TEST] EARF Duplicate Checks (toolbar button)
+        self.earf_incons_action = QAction(earf_inconsistency_icon(), "[TEST] EARF Duplicate Checks",
                                           main_window)
         self.earf_incons_action.setObjectName("GMDEARFInconsistencyAction")
-        self.earf_incons_action.setToolTip("Open [TEST] EARF Inconsistency Checks (check and fix)")
+        self.earf_incons_action.setToolTip("Open [TEST] EARF Duplicate Checks (check and fix)")
         self.earf_incons_action.triggered.connect(
             lambda: self._open_script_file("test_earf_inconsistency.py"))
 

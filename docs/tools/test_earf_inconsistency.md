@@ -1,7 +1,7 @@
-# [TEST] EARF Inconsistency Checks
+# [TEST] EARF Duplicate Checks
 
 Script: [`gmd_processing_tools/test_earf_inconsistency.py`](../../gmd_processing_tools/test_earf_inconsistency.py) ·
-Menu: **GMD CO Processing › [TEST] EA Post-Processing › [TEST] EARF Inconsistency Checks**
+Menu: **GMD CO Processing › [TEST] EA Post-Processing › [TEST] EARF Duplicate Checks**
 
 > **Test tool.** It is a faster rebuild of the EARF validation, written separately from EARF Post-Processing.
 

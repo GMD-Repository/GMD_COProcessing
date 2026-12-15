@@ -130,8 +130,8 @@ against the PSA QA rules.
 ## Related tools
 
 - [EARF Post-Processing (v2)](earf_post_processing_v2.md)
-- [\[TEST\] EARF Inconsistency Checks](test_earf_inconsistency.md)
-- [\[TEST\] EARF Post Inconsistency Checks](test_earf_post_inconsistency_checks.md)
+- [\[TEST\] EARF Duplicate Checks](test_earf_inconsistency.md)
+- [\[TEST\] EARF Inconsistency Checks](test_earf_post_inconsistency_checks.md)
 - [\[TEST\] EARF Post Counter-Check](test_earf_post_counter_check.md)
 
 ## For developers

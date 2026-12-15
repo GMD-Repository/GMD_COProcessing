@@ -2,7 +2,7 @@
 
 One page per tool in [`gmd_processing_tools/`](../gmd_processing_tools/). Every tool opens from the
 **GMD CO Processing** menu (**EA Tools** submenu) or from the plugin panel (pick it, then **Run**).
-**MBI Coverage Selector**, **National-Level MBI Checker** and **[TEST] EARF Inconsistency Checks** are listed at the top level of the menu.
+**MBI Coverage Selector**, **National-Level MBI Checker** and **[TEST] EARF Duplicate Checks** are listed at the top level of the menu.
 Each tool window also has a **Help and Information** tab with the same guidance (the two MBI checkers and the EA Attribute Validator open
 as Processing dialogs, with their help in the dialog's side panel).
 
@@ -19,8 +19,8 @@ to your data (the rules, thresholds and matching keys it uses).
 | [EA Attribute Validator](tools/ea_attribute_validator.md) | `ea_attribute_validator.py` | Checks the attribute fields of loaded EA layers against the correct EA fields and lists the inconsistent fields in a scratch layer |
 | [EARF Post-Processing](tools/earf_post_processing.md) | `earf_post_processing.py` | Matches POPCEN, Preliminary EARF and EA GeoPackages on geocode and exports the final deliverables |
 | [EARF Post-Processing (v2)](tools/earf_post_processing_v2.md) | `earf_post_processing_v2.py` | Same matching and deliverables as EARF Post-Processing, without a database (sources read from the files / layers into memory), in the house window layout |
-| [\[TEST\] EARF Inconsistency Checks](tools/test_earf_inconsistency.md) | `test_earf_inconsistency.py` | **Test.** Checks the EA GeoPackage and Preliminary EARF (against the 2024 household worksheet), fixes what the Recommended Actions allow (GeoPackage edit session, EARF `_fixed` copy) and writes the two List of Inconsistencies workbooks |
-| [\[TEST\] EARF Post Inconsistency Checks](tools/test_earf_post_inconsistency_checks.md) | `test_earf_post_inconsistency_checks.py` | **Test.** Same checks as EARF Inconsistency Checks, run on the EA GeoPackage, the PCD EARF, the Final EARF and the MIS EARF (2024 reference: the Final EARF's Reconciliation Log); one List of Inconsistencies workbook per input |
+| [\[TEST\] EARF Duplicate Checks](tools/test_earf_inconsistency.md) | `test_earf_inconsistency.py` | **Test.** Checks the EA GeoPackage and Preliminary EARF (against the 2024 household worksheet), fixes what the Recommended Actions allow (GeoPackage edit session, EARF `_fixed` copy) and writes the two List of Inconsistencies workbooks |
+| [\[TEST\] EARF Inconsistency Checks](tools/test_earf_post_inconsistency_checks.md) | `test_earf_post_inconsistency_checks.py` | **Test.** Same checks as EARF Duplicate Checks, run on the EA GeoPackage, the PCD EARF, the Final EARF and the MIS EARF (2024 reference: the Final EARF's Reconciliation Log); one List of Inconsistencies workbook per input |
 | [\[TEST\] EARF Post Counter-Check](tools/test_earf_post_counter_check.md) | `test_earf_post_counter_check.py` | **Test.** Compares the content of the initial and the recent post-processing files (GeoPackage, PCD, Final and MIS EARF) record by record and field by field; lists every change, or reports them consistent |
 
 ## Recommended order for MBIs

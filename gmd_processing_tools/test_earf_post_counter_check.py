@@ -1,7 +1,7 @@
 r"""[TEST] EARF Post Counter-Check — compares the content of the post-processing files of two folders (the
 initial files and the recent files) and lists every change, or reports that they are still consistent.
 
-Inputs: two folders, each holding the same four files as [TEST] EARF Post Inconsistency Checks:
+Inputs: two folders, each holding the same four files as [TEST] EARF Inconsistency Checks:
   EA GeoPackage            <citymun>_ea2026.gpkg (every layer)
   PCD EARF                 <citymun>_earf2026_PCD.xlsx (every sheet)
   Final EARF               <citymun>_final_earf_<name>.xlsx (every sheet: Final EARF + Reconciliation Log)
@@ -61,7 +61,7 @@ ENGINE_FILE = "test_earf_post_inconsistency_checks.py"
 
 
 def _load_engine():
-    """The readers of [TEST] EARF Post Inconsistency Checks, loaded without opening its window."""
+    """The readers of [TEST] EARF Inconsistency Checks, loaded without opening its window."""
     here = os.path.dirname(os.path.abspath(__file__)) if "__file__" in globals() else os.getcwd()
     path = os.path.join(here, ENGINE_FILE)
     if not os.path.isfile(path):
@@ -584,7 +584,7 @@ reports the files as <b>Consistent</b>.</p>
 <h3>Quick start</h3>
 <ol>
 <li>Choose the <b>1. Initial folder</b> (the files as they were) and the <b>2. Recent folder</b> (the files
-now). Each holds the same four files as <i>[TEST] EARF Post Inconsistency Checks</i>:
+now). Each holds the same four files as <i>[TEST] EARF Inconsistency Checks</i>:
 <code>&lt;code&gt;_ea2026.gpkg</code>, <code>&lt;code&gt;_earf2026_PCD.xlsx</code>,
 <code>&lt;code&gt;_final_earf_&lt;name&gt;.xlsx</code> and <code>&lt;code&gt;_MIS_&lt;name&gt;.xlsx</code>.</li>
 <li>The tool finds the file of each kind in both folders by its name (<code>.gpkg</code>, or a spreadsheet
@@ -615,7 +615,7 @@ geocode. Geometry is compared after normalising (vertex order and start point ar
 Blank, <i>NULL</i> and <i>nan</i> are the same. The <code>fid</code> fields are not compared (they are
 row numbers).</li>
 <li>The header row and the <code>(1) (2) …</code> column-number row are found the same way as in
-<i>[TEST] EARF Post Inconsistency Checks</i>.</li>
+<i>[TEST] EARF Inconsistency Checks</i>.</li>
 </ul>
 
 <h3>Changes listed</h3>

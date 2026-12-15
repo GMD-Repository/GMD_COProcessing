@@ -1,9 +1,9 @@
-# [TEST] EARF Post Inconsistency Checks
+# [TEST] EARF Inconsistency Checks
 
 Script: [`gmd_processing_tools/test_earf_post_inconsistency_checks.py`](../../gmd_processing_tools/test_earf_post_inconsistency_checks.py) ·
-Menu: **GMD CO Processing › [TEST] EA Post-Processing › [TEST] EARF Post Inconsistency Checks**
+Menu: **GMD CO Processing › [TEST] EA Post-Processing › [TEST] EARF Inconsistency Checks**
 
-> **Test tool.** A mirror of [\[TEST\] EARF Inconsistency Checks](test_earf_inconsistency.md) with the
+> **Test tool.** A mirror of [\[TEST\] EARF Duplicate Checks](test_earf_inconsistency.md) with the
 > same checks, run on the post-processing inputs.
 
 This tool runs the EARF inconsistency checks on four inputs: the 2026 EA GeoPackage, the PCD EARF, the Final
