@@ -1,7 +1,7 @@
 # =====================================================================================
 # EA vs Barangay Check (GMD CO Processing > EA Tools)
-# Timestamp : 2026-12-07 16:00 (Asia/Manila, UTC+08:00)
-# Version   : 1.11.1
+# Timestamp : 2026-12-15 10:30 (Asia/Manila, UTC+08:00)
+# Version   : 1.12.0
 #
 # Changelog (oldest to newest)
 #   1.0.0  Baseline as supplied: EA vs BGY / BGY vs BGY / EA vs EA checks, snapping of selected
@@ -140,6 +140,11 @@
 #   1.11.1 2026-12-07  Review Added Vertices renamed Review Edited Vertices. Its markers are no longer drawn after
 #            Snap Selected or when zooming to a Snapped row (the Log still counts them): only the button shows
 #            them, blinking 3 times (REVIEW_BLINKS), then they are removed.
+#   1.12.0 2026-12-15  Recount Households in the Snap panel, beside Review Edited Vertices (Building points
+#            dropdown + "Recount hh_count / bldg_count" button; the panel is no longer greyed out before a scan), new recount_households()): for every EA of the ticked EA layers, bldg_count = the building
+#            points inside its current boundary and hh_count = the sum of their est_hhcount, rounded up. A point
+#            on the line between two EAs counts once; EAs with no point are left as they are. One undoable edit
+#            command per layer, left unsaved. Points in another CRS are transformed to the EA layer's.
 # =====================================================================================
 r"""
 EA vs Barangay boundary check (QGIS), with three check modes chosen in the window:
@@ -190,7 +195,9 @@ outline and snap preview on zoom" box ticked, blinks a dotted outline on the dis
 feature's vertices that are out of place (orange cut, red add, grey fix by hand) and a dotted green outline of the Fix feature as it will be after Snap Selected.
 Unticked, only the plain flash is shown.
 
-Only the geometry is changed: attributes such as household counts stay as they are.
+Snapping changes only the geometry: attributes such as household counts stay as they are. To bring hh_count and
+bldg_count in line with the new boundaries, choose the building point layer (Snap panel, Building points) and press
+"Recount hh_count / bldg_count" (bldg_count = points inside the EA, hh_count = sum of est_hhcount rounded up).
 Each scan also removes any "Discrepancies ..." scratch layers left in the project by older versions.
 
 Usage:
@@ -2759,6 +2766,175 @@ def undo_last_snap(scan):
     return list(entry["rows"]), None
 
 
+# ================= Household recount (Recount Households button) =================
+EA_HH_FIELD = "hh_count"      # EA field set to the sum of the household counts of its building points
+EA_BLDG_FIELD = "bldg_count"  # EA field set to the number of its building points
+# Household-count field of the building points (first one found, case-insensitive; else any "est_hh...")
+HH_POINT_FIELDS = ["est_hhcount", "est_hh_count", "est_hh", "hhcount", "hh_count"]
+BLDG_LAYER_HINT = r"bldg|building"
+RECOUNT_COMMAND = "Recount Households"
+
+
+def hh_point_field(layer):
+    """The building-point layer's household-count field name, or None."""
+    names = {f.name().lower(): f.name() for f in layer.fields()}
+    for cand in HH_POINT_FIELDS:
+        if cand in names:
+            return names[cand]
+    return next((name for low, name in names.items() if "est_hh" in low), None)
+
+
+def _field_value(field, n):
+    """n in the field's own type: a number for a numeric field, text otherwise."""
+    if not field.isNumeric():
+        return str(n)
+    return float(n) if field.typeName().lower() in ("real", "double", "float", "numeric", "decimal") else int(n)
+
+
+def _same_count(old, new):
+    try:
+        return old is not None and float(old) == float(new)
+    except (TypeError, ValueError):
+        return False
+
+
+def recount_households(ea_layers, point_layers, log=print):
+    """
+    Recount hh_count and bldg_count of every EA of ea_layers from the building points of point_layers,
+    using the EAs' current boundaries (unsaved edits included; layer filters are respected).
+
+      bldg_count = number of building points inside the EA
+      hh_count   = sum of the points' household count (est_hhcount), rounded up (168.963 -> 169)
+
+    A point on the line between two EAs is counted once (in the first EA found). EAs with no building
+    point are left as they are. The changes are one undoable edit command per layer ("Recount Households"),
+    left unsaved in edit mode. Returns {layer name: number of EAs changed}.
+    """
+    import math
+
+    from qgis.core import QgsCoordinateTransform, QgsProject
+
+    prj = QgsProject.instance()
+
+    # building points: (key, point geometry, household count or None), in each point layer's own CRS
+    sources = []
+    hh_found = False
+    for pl in point_layers:
+        hf = hh_point_field(pl)
+        hh_found |= hf is not None
+        hi = pl.fields().indexOf(hf) if hf else -1
+        pts = []
+        for f in pl.getFeatures():
+            g = f.geometry()
+            if g is None or g.isEmpty():
+                continue
+            hh = None
+            if hi >= 0:
+                try:
+                    v = f.attribute(hi)
+                    hh = float(v) if v not in (None, "") and str(v) != "NULL" else None
+                except (TypeError, ValueError):
+                    hh = None
+            pts.append(((pl.id(), f.id()), g.centroid() if g.isMultipart() else g, hh))
+        sources.append((pl, pts))
+        log(f"  Building points '{pl.name()}': {len(pts):,} point(s), household field: "
+            f"{hf or 'none (hh_count is not recounted from this layer)'}.")
+    if not hh_found:
+        log(f"  No household-count field ({', '.join(HH_POINT_FIELDS)}) in the building points: "
+            f"only {EA_BLDG_FIELD} is recounted.")
+
+    claimed = set()   # points already counted in an EA
+    changed = {}
+    cache = {}        # EA CRS authid -> (keys, hh values, shapely points)
+    for el in ea_layers:
+        fields = el.fields()
+        hh_i = fields.lookupField(EA_HH_FIELD)
+        bl_i = fields.lookupField(EA_BLDG_FIELD)
+        if hh_i < 0 and bl_i < 0:
+            log(f"  '{el.name()}': no {EA_HH_FIELD} / {EA_BLDG_FIELD} field, skipped.")
+            continue
+        if not hh_found:
+            hh_i = -1
+        crs_key = el.crs().toWkt()
+        if crs_key not in cache:
+            keys, hhs, xy = [], [], []
+            for pl, pts in sources:
+                tr = QgsCoordinateTransform(pl.crs(), el.crs(), prj) if pl.crs() != el.crs() else None
+                for key, g, hh in pts:
+                    p = g.asPoint()
+                    if tr is not None:
+                        try:
+                            p = tr.transform(p)
+                        except Exception:  # noqa: BLE001 - a point the CRS cannot take is skipped
+                            continue
+                    keys.append(key)
+                    hhs.append(hh)
+                    xy.append((p.x(), p.y()))
+            arr = shapely.points(np.array(xy, dtype=float).reshape(-1, 2))
+            cache[crs_key] = (keys, hhs, arr, shapely.STRtree(arr))
+        keys, hhs, arr, tree = cache[crs_key]
+
+        feats = [(f.id(), f.attribute(hh_i) if hh_i >= 0 else None, f.attribute(bl_i) if bl_i >= 0 else None,
+                  f.geometry()) for f in el.getFeatures()]
+        geoms = []
+        for _, _, _, g in feats:
+            try:
+                geoms.append(shapely.make_valid(shapely.from_wkb(bytes(g.asWkb())))
+                             if g is not None and not g.isEmpty() else None)
+            except Exception:  # noqa: BLE001 - an unreadable shape counts no point
+                geoms.append(None)
+        counts = {}   # feature index -> [points, households]
+        if len(arr):
+            ok = [i for i, g in enumerate(geoms) if g is not None]
+            if ok:
+                ea_pos, pt_pos = tree.query(np.array([geoms[i] for i in ok], dtype=object), predicate="intersects")
+                for e, p in sorted(zip(ea_pos.tolist(), pt_pos.tolist())):
+                    key = keys[p]
+                    if key in claimed:
+                        continue
+                    claimed.add(key)
+                    c = counts.setdefault(ok[e], [0, 0.0])
+                    c[0] += 1
+                    c[1] += hhs[p] or 0.0
+
+        edits = []
+        for i, (fid, old_hh, old_bl, _) in enumerate(feats):
+            if i not in counts:
+                continue
+            n_bldg, n_hh = counts[i][0], math.ceil(round(counts[i][1], 6))
+            if bl_i >= 0 and not _same_count(old_bl, n_bldg):
+                edits.append((fid, bl_i, _field_value(fields.at(bl_i), n_bldg)))
+            if hh_i >= 0 and not _same_count(old_hh, n_hh):
+                edits.append((fid, hh_i, _field_value(fields.at(hh_i), n_hh)))
+        empty = len(feats) - len(counts)
+        if edits:
+            if not el.isEditable() and not el.startEditing():
+                log(f"  '{el.name()}': cannot be edited (read-only?), nothing changed.")
+                continue
+            el.beginEditCommand(RECOUNT_COMMAND)
+            try:
+                for fid, idx, value in edits:
+                    el.changeAttributeValue(fid, idx, value)
+            except Exception:
+                el.destroyEditCommand()
+                raise
+            el.endEditCommand()
+            el.triggerRepaint()
+        n_changed = len({fid for fid, _, _ in edits})
+        changed[el.name()] = n_changed
+        log(f"  '{el.name()}': {len(feats):,} EA(s), {n_changed:,} changed"
+            f" ({sum(1 for _, i, _ in edits if i == hh_i):,} {EA_HH_FIELD},"
+            f" {sum(1 for _, i, _ in edits if i == bl_i):,} {EA_BLDG_FIELD})"
+            + (f", {empty:,} with no building point left as they are" if empty else "") + ".")
+        missing = [n for n, i in ((EA_HH_FIELD, hh_i if hh_found else 0), (EA_BLDG_FIELD, bl_i)) if i < 0]
+        if missing:
+            log(f"    No {' / '.join(missing)} field in this layer: not recounted.")
+    unclaimed = sum(len(p) for _, p in sources) - len(claimed)
+    if unclaimed > 0:
+        log(f"  {unclaimed:,} building point(s) fall in no ticked EA.")
+    return changed
+
+
 ON_EDGE_M = 0.001  # an added vertex within 1 mm of the feature's old outline leaves its shape unchanged
 FAR_VERTEX_M = 0.05  # an added vertex this far (5 cm) from the old outline is flagged for a closer look
 NEW_VERTEX_M = 1e-4  # more than 0.1 mm from every old vertex = added (CRS round trips move a few microns)
@@ -3145,6 +3321,8 @@ HELP_HTML = f"""
         <b>Snap Selected</b>.</li>
     <li>Check the result on the map, then keep it with <b>Save Layer Edits</b>, or for several layers
         <b>Layer &gt; Current Edits &gt; Save for All Layers</b>.</li>
+    <li>Optional: in the Snap panel, choose the layer under <b>Building points</b> and press
+        <b>Recount hh_count / bldg_count</b> so the EA counts match the new boundaries.</li>
   </ol>
 
   <h3 style="color:#111827; margin:12px 0 4px 0;">Check modes</h3>
@@ -3225,6 +3403,17 @@ HELP_HTML = f"""
                                 "(check it). Shown only when you press it: the markers blink 3 times, then "
                                 "disappear. Each press zooms to the next vertex, largest move first. The Log lists the ones that moved. If one looks "
                                 "wrong, use <b>Undo Last Snap</b>."),
+      ("Recount hh_count / bldg_count", "In the Snap panel, beside <b>Building points</b>: for every EA of "
+                                        "the ticked EA layers, from the chosen building point layer and the "
+                                        "EA's current boundary, <code>bldg_count</code> = the number of building "
+                                        "points inside it and <code>hh_count</code> = the sum of their "
+                                        "<code>est_hhcount</code>, rounded up (168.963 &rarr; 169). A point on "
+                                        "the line between two EAs is counted once. EAs with no building point "
+                                        "are left as they are. Works in EA vs BGY and EA vs EA, with or without "
+                                        "a scan. Unsaved edits (Edit &gt; Undo takes them back). Recount "
+                                        "<i>after</i> snapping: Undo Last Snap is refused for the snaps before "
+                                        "a recount. Points without an <code>est_hhcount</code> field count in "
+                                        "<code>bldg_count</code> only."),
       ("Clear", "Clears the list and the log."),
   ])}
 
@@ -3243,7 +3432,8 @@ HELP_HTML = f"""
     <li><b>Keep:</b> Save Layer Edits, or Layer &gt; Current Edits &gt; Save for All Layers.</li>
     <li><b>Revert:</b> Toggle Editing &gt; Discard, or Edit &gt; Undo (one undo step per layer per Snap
         Selected).</li>
-    <li>Only the geometry changes; attributes such as household counts stay as they are.</li>
+    <li>Snapping changes only the geometry; attributes such as household counts stay as they are. Use
+        <b>Recount hh_count / bldg_count</b> to recount them from the building points.</li>
     <li>Before a feature is changed, the new shape is checked (valid, not empty, expected area, fits the layer)
         and the feature must not have been edited since the scan. It must also really fix what was selected
         (cut pieces gone, gaps covered), so a row marked Snapped does not come back on the next scan.
@@ -3294,6 +3484,11 @@ HELP_HTML = f"""
     <li><b>A big Gap in a self check</b> may be land that is really outside the layer (e.g. a lake or a
         neighbouring town that is not loaded). Leave it, or filter it out with the search box.</li>
     <li><b>Edited the layer after scanning:</b> scan again before snapping, or the row is marked Failed.</li>
+    <li><b>Recount button disabled:</b> choose EA vs BGY or EA vs EA, tick the EA layer(s) and choose the
+        building point layer (point layers only; the hint under the button says what is missing).</li>
+    <li><b>hh_count not recounted:</b> the building points have no <code>est_hhcount</code> field (also
+        accepted: est_hh_count, est_hh, hhcount, hh_count), or the EA layer has no <code>hh_count</code> field.
+        The Log says which.</li>
   </ul>
 </div>
 """
@@ -3321,6 +3516,8 @@ class _LogStream:
 def make_dialog_class():
     from qgis.core import (QgsApplication, QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsFeatureRequest,
                            QgsGeometry, QgsProject, QgsRectangle, QgsVectorLayer, QgsWkbTypes)
+    from qgis.core import QgsMapLayerProxyModel
+    from qgis.gui import QgsMapLayerComboBox
     from qgis.PyQt import QtWidgets
     from qgis.PyQt.QtCore import QEvent, QSize, Qt, QTimer, pyqtSignal
     from qgis.PyQt.QtGui import QBrush, QColor, QFont
@@ -3534,9 +3731,10 @@ def make_dialog_class():
             self._review = None  # Review Edited Vertices: {entry, verts, next} of the last snap reviewed
             self.running = False
             self._inputs_ok = False
+            self._recount_ok = False
             self.is_dark = self.palette().color(self.palette().Window).lightness() < 128
             # A list the user has ticked by hand is left alone by autodetection.
-            self.manual = {"ref": False, "target": False}
+            self.manual = {"ref": False, "target": False, "bldg": False}
 
             root = QtWidgets.QVBoxLayout(self)
             root.setContentsMargins(12, 12, 12, 12)
@@ -3570,6 +3768,7 @@ def make_dialog_class():
             self.autodetect_layers()
             self.ref.changed.connect(lambda: self.on_layer_picked("ref"))
             self.target.changed.connect(lambda: self.on_layer_picked("target"))
+            self.bldg.layerChanged.connect(self.on_bldg_picked)
             QgsProject.instance().layersAdded.connect(self.on_layers_added)
             QgsProject.instance().layersRemoved.connect(self.on_layers_added)
             self.apply_theme()
@@ -3633,6 +3832,7 @@ def make_dialog_class():
             self.run_hint = self._hint()
             lay.addWidget(self.run_hint)
             ll.addWidget(box)
+
 
             self.clear_btn = button("Clear", 32)
             self.clear_btn.setToolTip("Clear the discrepancy list and the log.")
@@ -3738,8 +3938,32 @@ def make_dialog_class():
             gf.addLayout(arow)
             brow = QtWidgets.QHBoxLayout()
             brow.addWidget(self.review_btn)
-            brow.addStretch(1)
+            brow.addSpacing(12)
+            # Recount Households: building points -> hh_count / bldg_count of the ticked EAs (no scan needed)
+            bldg_label = QtWidgets.QLabel("Building points:")
+            self.bldg = QgsMapLayerComboBox()
+            self.bldg.setFilters(QgsMapLayerProxyModel.PointLayer)
+            self.bldg.setAllowEmptyLayer(True)
+            self.bldg.setLayer(None)
+            self.bldg.setMinimumWidth(160)
+            self.bldg.setFixedHeight(32)
+            self.bldg.setToolTip("The building point layer. Its points are counted into the EAs of the ticked\n"
+                                 "EA layers; household count from est_hhcount.")
+            self.recount_btn = button("Recount hh_count / bldg_count", 32, "/mActionCalculateField.svg")
+            self.recount_btn.setToolTip(
+                f"Set, for every EA of the ticked EA layers, from the chosen building points inside its current boundary:\n"
+                f"  {EA_BLDG_FIELD} = number of building points\n"
+                f"  {EA_HH_FIELD}   = sum of their household count (est_hhcount), rounded up\n"
+                "A point on the line between two EAs is counted once. EAs with no building point are left as\n"
+                "they are. No scan needed. Unsaved edits (Edit > Undo takes them back). Recount after snapping:\n"
+                "Undo Last Snap is refused for the snaps before a recount.")
+            self.recount_btn.clicked.connect(self.recount)
+            brow.addWidget(bldg_label)
+            brow.addWidget(self.bldg, 1)
+            brow.addWidget(self.recount_btn)
             gf.addLayout(brow)
+            self.recount_hint = self._hint()
+            gf.addWidget(self.recount_hint)
             self.highlight_chk = QtWidgets.QCheckBox("Blinking dotted outline and snap preview on zoom")
             self.highlight_chk.setChecked(True)
             self.highlight_chk.setToolTip(
@@ -3751,7 +3975,6 @@ def make_dialog_class():
             self.snap_hint = self._hint("Snapping leaves the checked layer in edit mode: Save Layer Edits to keep "
                                         "the changes, Edit > Undo to take them back.")
             gf.addWidget(self.snap_hint)
-            self.snap_group.setEnabled(False)
             rl.addWidget(self.snap_group)
 
             rl.addWidget(QtWidgets.QLabel("Log"))
@@ -4327,7 +4550,7 @@ def make_dialog_class():
                     self.log(f"Check mode changed to {MODES[mode]['label']}: previous results cleared.")
                 self.scan_result = None
                 self.table.setRowCount(0)
-                self.manual = {"ref": False, "target": False}
+                self.manual.update(ref=False, target=False)  # the building points stay ticked
                 self.refresh_lists()
                 self.autodetect_layers()
                 self.validate_inputs()
@@ -4378,7 +4601,8 @@ def make_dialog_class():
                     html = html.replace(a, b)
             self.help_text.setStyleSheet(t["help"])
             self.help_text.setHtml(html)
-            for lab in (self.mode_hint, self.target_hint, self.ref_hint, self.run_hint, self.snap_hint):
+            for lab in (self.mode_hint, self.target_hint, self.ref_hint, self.run_hint, self.snap_hint,
+                        self.recount_hint):
                 self.set_hint(lab, lab.text(), lab.property("hintKind") or "info")
 
         def showEvent(self, event):
@@ -4435,6 +4659,14 @@ def make_dialog_class():
             if not self.manual["ref"]:
                 likely = [i for i in self.ref.likely_ids() if i not in self.target.checked_ids()]
                 self.ref.set_ticks(likely if m["ref_required"] and len(likely) == 1 else [])
+            if not self.manual["bldg"] and self.bldg.currentLayer() is None:
+                likely = [lyr for lyr in QgsProject.instance().mapLayers().values()
+                          if isinstance(lyr, QgsVectorLayer) and lyr.geometryType() == QgsWkbTypes.PointGeometry
+                          and (hh_point_field(lyr) or re.search(BLDG_LAYER_HINT, lyr.name(), re.I))]
+                if len(likely) == 1:
+                    self.bldg.blockSignals(True)
+                    self.bldg.setLayer(likely[0])
+                    self.bldg.blockSignals(False)
             self.sync_lists()
 
         def on_layer_picked(self, which):
@@ -4445,6 +4677,10 @@ def make_dialog_class():
             self.validate_inputs()
             if self.scan_result is None:
                 self.refresh_issue_widgets()  # self check <-> reference changes the issue names
+
+        def on_bldg_picked(self, *_args):
+            self.manual["bldg"] = self.bldg.currentLayer() is not None
+            self.validate_inputs()
 
         def on_layers_added(self, *_args):
             if not self.running:
@@ -4481,6 +4717,24 @@ def make_dialog_class():
             else:
                 self.set_hint(self.run_hint, "Tick the layers to enable Scan.")
             self._inputs_ok = ok
+
+            bldgs = [self.bldg.currentLayer()] if self.bldg.currentLayer() is not None else []
+            self._recount_ok = False
+            if m["target"] != "ea":
+                self.set_hint(self.recount_hint, "Switch to EA vs BGY or EA vs EA: the counts go into EA layers.")
+            elif not targets:
+                self.set_hint(self.recount_hint, "Tick the EA layer(s) above to recount.")
+            elif not bldgs:
+                self.set_hint(self.recount_hint, f"Choose the building point layer to recount {EA_HH_FIELD} and "
+                                                 f"{EA_BLDG_FIELD} of the ticked EAs.")
+            else:
+                pts = sum(max(lyr.featureCount(), 0) for lyr in bldgs)
+                hf = hh_point_field(bldgs[0])
+                self.set_hint(self.recount_hint, f"Ready: {pts:,} building point(s) "
+                                                 f"({'household field ' + hf if hf else 'no household field: bldg_count only'})"
+                                                 f" into the EAs of "
+                                                 f"{len(targets)} layer(s).", "ok")
+                self._recount_ok = True
             self.update_buttons()
 
         # ------------------------------------------------------------ log
@@ -4504,7 +4758,7 @@ def make_dialog_class():
         # ----------------------------------------------------------- busy
         def set_busy(self, busy):
             self.running = busy
-            for w in [self.target, self.ref, self.table, self.filter, self.search_edit,
+            for w in [self.target, self.ref, self.bldg, self.table, self.filter, self.search_edit,
                       self.clear_btn, *self.mode_buttons.values()]:
                 w.setEnabled(not busy)
             self.progress.setRange(0, 0 if busy else 1)
@@ -4530,7 +4784,9 @@ def make_dialog_class():
             has_rows = self.table.rowCount() > 0
             idle = not self.running
             self.scan_button.setEnabled(self._inputs_ok and idle)
-            self.snap_group.setEnabled((has_rows or self.scan_result is not None) and idle)
+            self.recount_btn.setEnabled(self._recount_ok and idle)
+            # the panel stays enabled (Recount needs no scan); its snap controls follow the results
+            self.highlight_chk.setEnabled((has_rows or self.scan_result is not None) and idle)
             self.zoom_btn.setEnabled(bool(rows) and idle)
             self.zoom_button.setEnabled(bool(rows) and idle)
             self.snap_button.setEnabled(bool(statuses & snappable) and idle)
@@ -4890,6 +5146,31 @@ def make_dialog_class():
             self.apply_filter()
             if done:
                 self.review_added_vertices(fresh=True)
+
+        def recount(self):
+            """Recount hh_count / bldg_count of the ticked EA layers from the chosen building point layer."""
+            if self.running or not self._recount_ok:
+                return
+            eas, pts = self.target.layers(), [self.bldg.currentLayer()]
+            self.log("-" * 50)
+            self.log(f"Recounting {EA_HH_FIELD} / {EA_BLDG_FIELD} of {len(eas)} EA layer(s) from "
+                     f"'{pts[0].name()}'...")
+            self.set_busy(True)
+            try:
+                changed = recount_households(eas, pts, self.log)
+            except Exception as e:  # noqa: BLE001 - report every failure in the log
+                self.log(traceback.format_exc().rstrip())
+                self.log(f"Recount FAILED: {e}. Check the layers; Edit > Undo takes back what was changed.")
+                return
+            finally:
+                self.set_busy(False)
+            names = [n for n, c in changed.items() if c]
+            if names:
+                self.log(f"Recount done: {sum(changed.values()):,} EA(s) changed. The changes are UNSAVED edits in "
+                         f"{', '.join(names)}. Keep: Layer > Current Edits > Save for All Layers. "
+                         "Undo: Edit > Undo (per layer).")
+            else:
+                self.log("Recount done: every count already matches, nothing changed.")
 
         def review_added_vertices(self, _checked=False, fresh=False):
             """Mark the vertices the last snap added (green on the old edge, orange where the outline moved,

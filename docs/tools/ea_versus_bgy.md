@@ -40,6 +40,8 @@ Requires `geopandas`, `pandas`, `pyogrio` and `shapely` in the QGIS Python.
 6. Select the rows to fix (**Switch Fix** changes which feature takes them) and press **Snap Selected**.
    The Log counts the vertices the snap added or moved; press **Review Edited Vertices** to see them.
    Changed your mind? **Undo Last Snap** takes it back.
+7. Optional, once the boundaries are final: in the Snap panel, choose the layer under
+   **Building points** and press **Recount hh_count / bldg_count** (see below).
 
 ### The list and buttons
 
@@ -64,6 +66,7 @@ narrow it; the magnifier button next to them zooms to the selected rows.
 | **Match Vertices** | Pairs the vertices along every shared edge of the checked layer: a vertex within 1 cm of a neighbour's edge is moved onto it and added to the neighbour, so both hold the same point. Thin slivers (overlap / enclosed gap under 0.1 m², at most 50 cm wide) are fixed first. In EA vs BGY, a vertex on its barangay line is never moved. Undo Last Snap takes it back. |
 | **Undo Last Snap** | Takes back the last snap or Match Vertices (see Safety checks and saving). |
 | **Review Edited Vertices** | Marks every vertex the last snap added or moved: green dot = put on the old edge (shape unchanged), orange dot = the outline moved there, red circle = more than 5 cm off the old outline (check it). Shown only when you press it: the markers blink 3 times, then disappear. Each press zooms to the next vertex, largest move first, and the Log lists the moved ones. If one looks wrong, press **Undo Last Snap**. |
+| **Recount hh_count / bldg_count** | Recounts `hh_count` and `bldg_count` of every EA of the ticked EA layers from the chosen building point layer (see Recount Households). |
 | **Clear** (left column) | Clears the list and the log. |
 
 ### Ticking layers
@@ -76,6 +79,33 @@ narrow it; the magnifier button next to them zooms to the selected rows.
 
 If exactly one layer fits a list you have not touched, it is ticked for you, so a single EA / barangay pair
 is ready to scan straight away.
+
+### Recount Households
+
+Snapping moves EA boundaries but leaves the attributes alone, so the household and building counts can go
+stale. The **Building points** dropdown and **Recount hh_count / bldg_count** button, in the Snap panel next
+to **Review Edited Vertices**, fix that:
+
+1. Choose the building point layer in the dropdown (point layers only). If exactly one point layer has an
+   `est_hhcount` field or a name with *bldg* / *building*, it is chosen for you.
+2. Press **Recount hh_count / bldg_count**. It is enabled in EA vs BGY and EA vs EA once EA layers are
+   ticked and a building point layer is chosen; no scan is needed.
+
+For every EA of the ticked EA layers, using its current boundary (unsaved edits included, layer filters
+respected):
+
+| Field | New value |
+|-------|-----------|
+| `bldg_count` | The number of building points inside the EA |
+| `hh_count` | The sum of their household count (`est_hhcount`; also accepted: `est_hh_count`, `est_hh`, `hhcount`, `hh_count`), rounded up (168.963 → 169) |
+
+- A point on the line between two EAs is counted once, in the first EA found.
+- EAs with no building point are left as they are; the Log counts them and the points that fall in no EA.
+- Building points in another CRS are transformed to the EA layer's CRS.
+- If the points have no household field, only `bldg_count` is recounted. A field the EA layer does not
+  have is skipped (the Log says which); no field is added.
+- The changes are one **Edit › Undo** step per layer ("Recount Households"), left unsaved in edit mode.
+  Recount *after* snapping: **Undo Last Snap** is refused for the snaps made before a recount.
 
 ## How it works
 
@@ -222,7 +252,8 @@ hairline strip (thinner than a millimetre) can need a second Scan and Snap in EA
 finds a gap after that, it is land that lies in no barangay: the barangay layer has a hole or a pinched
 inlet there.
 
-Only geometry changes — attributes such as household counts stay as they are. Each snap edits the
+Snapping changes only geometry — attributes such as household counts stay as they are (use **Recount
+hh_count / bldg_count** to recount them). Each snap edits the
 feature's own layer, and the changed layers are left in edit mode (the Log names them):
 
 - **Undo Last Snap:** the button next to **Snap Selected** takes back the last snap (features return to
@@ -239,7 +270,10 @@ The reference layers are never edited. No layer is added to the project; each sc
 ## Fields it looks for
 
 Barangay layers: `geocode`/`bgy_geocode`, `region`, `province`, `city_mun`, `barangay`.
-EA layers: `bgy_geocode`/`BGY_GEO`, `ea_geocode`/`geocode`, `name`/`ean`, plus the admin fields.
+EA layers: `bgy_geocode`/`BGY_GEO`, `ea_geocode`/`geocode`, `name`/`ean`, plus the admin fields;
+`hh_count` and `bldg_count` for the recount.
+Building points (recount only): any point layer; household count from `est_hhcount` (or `est_hh_count`,
+`est_hh`, `hhcount`, `hh_count`).
 A barangay is the first 8 digits of the 14-digit geocode.
 
 ---
@@ -271,3 +305,5 @@ The dialog includes a dedicated **Duplicate Geometry Fixer** tab to scan and fix
 | **Select All** skipped a layer | It does not look like the list's kind (or is an MBI layer). Tick it by hand. |
 | "No usable geocodes" / "has no features" | That ticked layer stopped the scan. Untick it or fix its geocodes. |
 | Big **Gap** in a self check | Land really outside the ticked layers (e.g. a neighbouring town not loaded). Tick that layer too, or ignore the row. |
+| **Recount** button is disabled | Choose EA vs BGY or EA vs EA, tick the EA layer(s) and choose the building point layer. The hint under the button says what is missing. |
+| `hh_count` not recounted | The building points have no household field (`est_hhcount`…), or the EA layer has no `hh_count` field. The Log says which. |
