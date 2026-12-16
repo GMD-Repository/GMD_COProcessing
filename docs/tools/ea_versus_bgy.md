@@ -28,8 +28,10 @@ Requires `geopandas`, `pandas`, `pyogrio` and `shapely` in the QGIS Python.
 3. Tick the layers to check and (optionally, except for EA vs BGY) the reference layers. **Select All**
    ticks every layer of the list's kind; **Clear** unticks the list. Slivers below 0.1 m² are automatically
    filtered out.
-4. Press **Scan**. Progress, warnings and the summary appear in the Log.
-5. The **Discrepancies** list shows every issue, largest first. Click a row to flash it on the map,
+4. Leave **Detect unmatched vertices** ticked (above **Scan**) to also list *Unmatched vertices* rows, or
+   untick it for a faster scan of overlaps and gaps only.
+5. Press **Scan**. Progress, warnings and the summary appear in the Log.
+6. The **Discrepancies** list shows every issue, largest first. Click a row to flash it on the map,
    double-click to zoom. The zoom blinks a **dotted outline** on the discrepancy, with a **circle on each vertex of the
    Fix feature that is out of place** (not yet on its neighbour's edge), in orange = cut off, red = added,
    grey = fix by hand, and a **dotted green outline** of the Fix feature as it
@@ -37,10 +39,10 @@ Requires `geopandas`, `pandas`, `pyogrio` and `shapely` in the QGIS Python.
    (e.g. 1 m²) is zoomed to at least ~55 m across so its surroundings show. **Zoom to Selected** does the
    same for several rows. Untick **Blinking dotted outline and snap preview on zoom** (Snap panel) to get
    only the plain red flash.
-6. Select the rows to fix (**Switch Fix** changes which feature takes them) and press **Snap Selected**.
+7. Select the rows to fix (**Switch Fix** changes which feature takes them) and press **Snap Selected**.
    The Log counts the vertices the snap added or moved; press **Review Edited Vertices** to see them.
    Changed your mind? **Undo Last Snap** takes it back.
-7. Optional, once the boundaries are final: in the Snap panel, choose the layer under
+8. Optional, once the boundaries are final: in the Snap panel, choose the layer under
    **Building points** and press **Recount hh_count / bldg_count** (see below).
 
 ### The list and buttons

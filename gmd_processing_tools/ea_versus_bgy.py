@@ -1,7 +1,7 @@
 # =====================================================================================
 # EA vs Barangay Check (GMD CO Processing > EA Tools)
-# Timestamp : 2026-12-15 10:30 (Asia/Manila, UTC+08:00)
-# Version   : 1.12.3
+# Timestamp : 2026-12-16 09:00 (Asia/Manila, UTC+08:00)
+# Version   : 1.13.0
 #
 # Changelog (oldest to newest)
 #   1.0.0  Baseline as supplied: EA vs BGY / BGY vs BGY / EA vs EA checks, snapping of selected
@@ -155,6 +155,8 @@
 #            buttons checked, map flash). Now the rows are selected in one go and the update runs once;
 #            selected_rows() reads the selection ranges instead of every cell; more than MAX_FLASH (300)
 #            selected rows are not flashed on the map.
+#   1.13.0 2026-12-16  New "Detect unmatched vertices" tickbox in Run Check (ticked by default). Unticked, the
+#            scan skips find_vertex_issues() and lists only overlaps / gaps (run_check(check_vertices=False)).
 # =====================================================================================
 r"""
 EA vs Barangay boundary check (QGIS), with three check modes chosen in the window:
@@ -3098,14 +3100,15 @@ def _load_references(layers, mode, step):
     return merge_duplicate_barangays(merged, "barangay" if MODES[mode]["ref"] == "bgy" else "EA")
 
 
-def run_check(bgy_layers, ea_layers, min_area, step=print, mode="ea_bgy"):
+def run_check(bgy_layers, ea_layers, min_area, step=print, mode="ea_bgy", check_vertices=True):
     """Finds the discrepancies and returns a Scan (its layer is kept in memory, not added to the project).
 
     bgy_layers are the fixed reference, ea_layers the targets that get snapped (a single layer is also
     accepted for either). Each side's layers are scanned together, so discrepancies between two layers
     are found too. In BGY vs BGY and EA vs EA the reference is optional: without it (empty / None) the
-    targets are checked against each other for overlaps and gaps. Nothing is changed: use snap_rows() on
-    the discrepancies to fix.
+    targets are checked against each other for overlaps and gaps. check_vertices=False skips the
+    Unmatched vertices check (find_vertex_issues). Nothing is changed: use snap_rows() on the
+    discrepancies to fix.
     """
     as_list = lambda x: [] if x is None else list(x) if isinstance(x, (list, tuple)) else [x]
     bgy_layers, ea_layers = as_list(bgy_layers), as_list(ea_layers)
@@ -3134,9 +3137,13 @@ def run_check(bgy_layers, ea_layers, min_area, step=print, mode="ea_bgy"):
             warn(f"{len(no_ea):,} {m['ref_unit']}(s) have no {unit}, so they are not in the output: "
                  f"{', '.join(names)}{more}")
 
-    step(f"Checking the vertices along shared edges of the {unit}s...")
-    ref = {} if self_check else {k: g for k, g in zip(bgy["key"], bgy.geometry.values) if g is not None}
-    vertex_rows = find_vertex_issues(ea, unit, ref, min_area)
+    if check_vertices:
+        step(f"Checking the vertices along shared edges of the {unit}s...")
+        ref = {} if self_check else {k: g for k, g in zip(bgy["key"], bgy.geometry.values) if g is not None}
+        vertex_rows = find_vertex_issues(ea, unit, ref, min_area)
+    else:
+        step("Unmatched vertices check skipped (not ticked).")
+        vertex_rows = []
     if len(vertex_rows):
         discrepancies = gpd.GeoDataFrame(pd.concat([discrepancies, vertex_rows], ignore_index=True),
                                          geometry="geometry", crs=DATA_CRS) if len(discrepancies) else \
@@ -3475,7 +3482,8 @@ HELP_HTML = f"""
         edge: a vertex of one within 1 cm of the other's edge is moved onto it (onto the neighbour's vertex if
         one is that close) and added to the neighbour too. Checked against a barangay layer, a vertex on its
         barangay line is never moved.</li>
-    <li>Every scan also lists <b>Unmatched vertices</b> (teal): one row per feature that has a vertex within
+    <li>With <b>Detect unmatched vertices</b> ticked (default; untick it above Scan for a faster scan of
+        overlaps and gaps only), the scan also lists <b>Unmatched vertices</b> (teal): one row per feature that has a vertex within
         1 cm of a neighbour's edge with no partner vertex there, or two vertices within 2 mm (a duplicate).
         In EA vs BGY also: a vertex up to 5 cm off its own barangay line, or a barangay vertex missing from an
         EA edge along that line. Also the corners of <b>thin slivers</b>: an overlap or enclosed gap under
@@ -3856,6 +3864,13 @@ def make_dialog_class():
             ll.addWidget(self.ref_box, 1)
 
             box, lay = group("Run Check")
+            self.vertex_chk = QtWidgets.QCheckBox("Detect unmatched vertices")
+            self.vertex_chk.setChecked(True)
+            self.vertex_chk.setToolTip(
+                "Also list Unmatched vertices rows: vertices along shared edges with no partner vertex\n"
+                "on the neighbour (or barangay line), duplicate vertices and thin-sliver corners.\n"
+                "Untick for a faster scan of overlaps and gaps only.")
+            lay.addWidget(self.vertex_chk)
             self.scan_button = button("Scan", 32, "/mActionStart.svg")
             self.scan_button.setDefault(True)
             self.scan_button.setToolTip("Find the discrepancies of the chosen mode and list them.\n"
@@ -4792,7 +4807,7 @@ def make_dialog_class():
         def set_busy(self, busy):
             self.running = busy
             for w in [self.target, self.ref, self.bldg, self.table, self.filter, self.search_edit,
-                      self.clear_btn, *self.mode_buttons.values()]:
+                      self.clear_btn, self.vertex_chk, *self.mode_buttons.values()]:
                 w.setEnabled(not busy)
             self.progress.setRange(0, 0 if busy else 1)
             self.progress.setValue(0 if busy else 1)
@@ -4860,7 +4875,8 @@ def make_dialog_class():
             self.log("=" * 50)
             against = f"{len(refs)} reference layer(s)" if refs else "each other (overlaps and gaps)"
             self.log(f"Scan {m['label']}: {len(targets)} layer(s) vs {against}, "
-                     f"slivers < {MIN_AREA_SQM:g} sqm")
+                     f"slivers < {MIN_AREA_SQM:g} sqm, unmatched vertices "
+                     + ("checked" if self.vertex_chk.isChecked() else "not checked"))
             self.log("  Checked: " + ", ".join(lyr.name() for lyr in targets))
             if refs:
                 self.log("  Reference: " + ", ".join(lyr.name() for lyr in refs))
@@ -4874,7 +4890,8 @@ def make_dialog_class():
             stream = _LogStream(self.log)
             try:
                 with redirect_stdout(stream), redirect_stderr(stream):
-                    scan = run_check(refs, targets, MIN_AREA_SQM, mode=mode)
+                    scan = run_check(refs, targets, MIN_AREA_SQM, mode=mode,
+                                     check_vertices=self.vertex_chk.isChecked())
                 stream.flush()
             except Exception as e:  # noqa: BLE001 - report every failure in the log
                 stream.flush()
